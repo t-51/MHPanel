@@ -8,6 +8,12 @@ and Domestic Camouflage Domain databases.
 
 import os
 import json
+import time
+import base64
+import socket
+import struct
+import threading
+import ipaddress
 import logging
 from urllib.parse import quote
 
@@ -309,7 +315,97 @@ def build_v2ray_anti_dpi_query(operator_code=None,
         return "&" + "&".join(query_parts)
     return ""
 
-def apply_singbox_tls_anti_dpi(tls_obj, operator_code=None, enable_ech=None, enable_fragment=None):
+_ECH_DNS_CACHE = {}
+_ECH_DNS_LOCK = threading.Lock()
+
+def _skip_dns_name(buf, pos):
+    while pos < len(buf):
+        l = buf[pos]
+        if l == 0:
+            return pos + 1
+        if (l & 0xC0) == 0xC0:
+            return pos + 2
+        pos += 1 + l
+    return len(buf)
+
+def get_domain_ech_pem(domain, timeout=1.5):
+    """Query DNS TYPE 65 (HTTPS) for an ECH config and return a PEM string, cached in memory."""
+    if not domain or not isinstance(domain, str):
+        return None
+    dom = domain.strip().strip(".").lower()
+    if not dom or "." not in dom:
+        return None
+    try:
+        ipaddress.ip_address(dom)
+        return None
+    except ValueError:
+        pass
+
+    now = time.time()
+    with _ECH_DNS_LOCK:
+        cached = _ECH_DNS_CACHE.get(dom)
+        if cached and cached[1] > now:
+            return cached[0]
+
+    pem = None
+    try:
+        txid = os.urandom(2)
+        header = txid + struct.pack("!HHHHH", 0x0100, 1, 0, 0, 0)
+        qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in dom.split(".")) + b"\x00"
+        packet = header + qname + struct.pack("!HH", 65, 1)
+    except Exception:
+        return None
+
+    for resolver in ("1.1.1.1", "8.8.8.8"):
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(timeout)
+            sock.sendto(packet, (resolver, 53))
+            data, _ = sock.recvfrom(4096)
+            if len(data) < 12 or data[:2] != txid:
+                continue
+            qdcount, ancount = struct.unpack("!HH", data[4:8])
+            idx = 12
+            for _ in range(qdcount):
+                idx = _skip_dns_name(data, idx) + 4
+            for _ in range(ancount):
+                idx = _skip_dns_name(data, idx)
+                if idx + 10 > len(data):
+                    break
+                rtype, _rclass, _ttl, rdlen = struct.unpack("!HHIH", data[idx:idx+10])
+                idx += 10
+                rdata = data[idx:idx+rdlen]
+                idx += rdlen
+                if rtype == 65 and len(rdata) >= 3:
+                    pos = _skip_dns_name(rdata, 2)
+                    while pos + 4 <= len(rdata):
+                        key, vlen = struct.unpack("!HH", rdata[pos:pos+4])
+                        pos += 4
+                        val = rdata[pos:pos+vlen]
+                        pos += vlen
+                        if key == 5 and val:
+                            b64 = base64.b64encode(val).decode("ascii")
+                            pem = f"-----BEGIN ECH CONFIGS-----\n{b64}\n-----END ECH CONFIGS-----"
+                            break
+                if pem:
+                    break
+            break
+        except Exception:
+            continue
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+    ttl = 900 if pem else 120
+    with _ECH_DNS_LOCK:
+        _ECH_DNS_CACHE[dom] = (pem, time.time() + ttl)
+    return pem
+
+def apply_singbox_tls_anti_dpi(tls_obj, operator_code=None, enable_ech=None, enable_fragment=None, ech_config=None):
     """
     Inject modern Sing-box 1.10 - 1.14+ Anti-DPI parameters into the outbound TLS dictionary.
     """
@@ -329,21 +425,56 @@ def apply_singbox_tls_anti_dpi(tls_obj, operator_code=None, enable_ech=None, ena
         tls_obj["fragment_fallback_delay"] = sb_frag.get("fragment_fallback_delay", "500ms")
 
     if do_ech:
-        tls_obj["ech"] = {
-            "enabled": True,
-            "dynamic_record_sizing_disabled": False
-        }
+        eff_ech = ech_config
+        if eff_ech is None and tls_obj.get("server_name"):
+            eff_ech = get_domain_ech_pem(tls_obj.get("server_name"))
+        if eff_ech:
+            cfg_list = eff_ech if isinstance(eff_ech, list) else [eff_ech]
+            tls_obj["ech"] = {
+                "enabled": True,
+                "config": cfg_list
+            }
+        else:
+            tls_obj.pop("ech", None)
 
     return tls_obj
 
 MAIN_THREE_OPERATORS = ("mci", "mtn", "rtl")
 
+def _resolve_outbound_anti_dpi_caps(ob, tls, do_ech, do_frag):
+    """Determine which Anti-DPI features apply to a Sing-box outbound and fetch inline ECH config if applicable."""
+    ob_type = str(ob.get("type") or "").lower()
+    is_reality = bool((tls.get("reality") or {}).get("enabled"))
+    is_quic = ob_type in ("hysteria2", "tuic")
+
+    frag_allowed = bool(do_frag and not is_quic)
+
+    ech_pem = None
+    if do_ech and not is_reality and not is_quic and ob_type != "shadowtls":
+        ech_pem = get_domain_ech_pem(tls.get("server_name"))
+
+    return frag_allowed, ech_pem
+
+def _apply_outbound_anti_dpi(ob, op_key, frag_allowed, ech_pem):
+    """Apply operator-specific fragment and ECH settings to a single TLS outbound."""
+    tls = ob.get("tls")
+    if not (isinstance(tls, dict) and tls.get("enabled")):
+        return
+    if not ech_pem:
+        tls.pop("ech", None)
+    apply_singbox_tls_anti_dpi(
+        tls,
+        operator_code=op_key,
+        enable_ech=bool(ech_pem),
+        enable_fragment=frag_allowed,
+        ech_config=ech_pem
+    )
+
 def inject_singbox_client_anti_dpi(singbox_cfg, operator_code=None, enable_ech=None, enable_fragment=None):
     """
-    Inject fragment/ECH into all TLS outbounds in a full Sing-box client JSON config,
-    and ensure DoH servers are present in the DNS section for ECH key retrieval.
-    When operator_code is None or 'all' and fragment is enabled, expands each TLS outbound
-    into all 3 main Iranian operator presets (MCI, MTN, RTL) with operator-specific values.
+    Inject fragment/ECH into compatible TLS outbounds in a full Sing-box client JSON config,
+    expanding TCP TLS outbounds into 3 Iranian operator presets when operator_code is 'all'/None.
+    Keeps proxy DNS ('dns-remote') as the primary DNS server so client DNS never leaks or hits blocked direct 1.1.1.1.
     """
     if not isinstance(singbox_cfg, dict):
         return singbox_cfg
@@ -365,26 +496,45 @@ def inject_singbox_client_anti_dpi(singbox_cfg, operator_code=None, enable_ech=N
                 continue
             tls = ob.get("tls")
             if isinstance(tls, dict) and tls.get("enabled") and ob.get("type") not in ("selector", "urltest"):
+                frag_allowed, ech_pem = _resolve_outbound_anti_dpi_caps(ob, tls, do_ech, do_frag)
+                if not frag_allowed and not ech_pem:
+                    tls.pop("ech", None)
+                    new_outbounds.append(ob)
+                    continue
                 orig_tag = ob.get("tag", "proxy")
-                is_reality = bool((tls.get("reality") or {}).get("enabled"))
                 expanded_tags = []
                 for op_key in MAIN_THREE_OPERATORS:
                     op_ob = copy.deepcopy(ob)
                     op_ob["tag"] = f"{orig_tag} [{op_key.upper()}]"
-                    apply_singbox_tls_anti_dpi(
-                        op_ob["tls"],
-                        operator_code=op_key,
-                        enable_ech=(False if is_reality else do_ech),
-                        enable_fragment=do_frag
-                    )
+                    _apply_outbound_anti_dpi(op_ob, op_key, frag_allowed, ech_pem)
                     new_outbounds.append(op_ob)
                     expanded_tags.append(op_ob["tag"])
                 tag_expansion_map[orig_tag] = expanded_tags
             else:
                 new_outbounds.append(ob)
 
-        # Update selector / urltest outbound lists with expanded operator tags
+        # Expand non-TLS outbounds whose detour points to an expanded TLS outbound (e.g. Shadowsocks -> ShadowTLS)
         if tag_expansion_map:
+            final_outbounds = []
+            detour_expansion_map = {}
+            for ob in new_outbounds:
+                if isinstance(ob, dict) and ob.get("detour") in tag_expansion_map and ob.get("type") not in ("selector", "urltest"):
+                    orig_tag = ob.get("tag", "proxy")
+                    detour_targets = tag_expansion_map[ob["detour"]]
+                    expanded_tags = []
+                    for idx, op_key in enumerate(MAIN_THREE_OPERATORS):
+                        op_ob = copy.deepcopy(ob)
+                        op_ob["tag"] = f"{orig_tag} [{op_key.upper()}]"
+                        op_ob["detour"] = detour_targets[idx]
+                        final_outbounds.append(op_ob)
+                        expanded_tags.append(op_ob["tag"])
+                    detour_expansion_map[orig_tag] = expanded_tags
+                else:
+                    final_outbounds.append(ob)
+            tag_expansion_map.update(detour_expansion_map)
+            new_outbounds = final_outbounds
+
+            # Update selector / urltest outbound lists with expanded operator tags
             for ob in new_outbounds:
                 if isinstance(ob, dict) and ob.get("type") in ("selector", "urltest") and isinstance(ob.get("outbounds"), list):
                     updated_list = []
@@ -398,29 +548,18 @@ def inject_singbox_client_anti_dpi(singbox_cfg, operator_code=None, enable_ech=N
     else:
         # Single operator mode
         for ob in singbox_cfg.get("outbounds", []):
-            if not isinstance(ob, dict):
+            if not isinstance(ob, dict) or ob.get("type") in ("selector", "urltest"):
                 continue
             tls = ob.get("tls")
             if isinstance(tls, dict) and tls.get("enabled"):
-                is_reality = bool(tls.get("reality", {}).get("enabled"))
-                apply_singbox_tls_anti_dpi(
-                    tls,
-                    operator_code=eff_op,
-                    enable_ech=(False if is_reality else do_ech),
-                    enable_fragment=do_frag
-                )
+                frag_allowed, ech_pem = _resolve_outbound_anti_dpi_caps(ob, tls, do_ech, do_frag)
+                _apply_outbound_anti_dpi(ob, eff_op, frag_allowed, ech_pem)
 
-    # 2. Add DoH DNS server for ECH lookup if ECH is enabled
-    if do_ech:
-        dns_sec = singbox_cfg.setdefault("dns", {})
-        servers = dns_sec.setdefault("servers", [])
-        has_doh = any(srv.get("type") in ["https", "doh"] or "/dns-query" in srv.get("server", "") for srv in servers if isinstance(srv, dict))
-        if not has_doh:
-            servers.insert(0, {
-                "tag": "dns-ech-doh",
-                "type": "https",
-                "server": "1.1.1.1",
-                "path": "/dns-query"
-            })
+    # Ensure proxy DNS remains the primary DNS server (never insert an un-detoured direct DoH server at index 0)
+    dns_sec = singbox_cfg.get("dns")
+    if isinstance(dns_sec, dict):
+        servers = dns_sec.get("servers") or []
+        if any(isinstance(srv, dict) and srv.get("tag") == "dns-remote" for srv in servers):
+            dns_sec.setdefault("final", "dns-remote")
 
     return singbox_cfg

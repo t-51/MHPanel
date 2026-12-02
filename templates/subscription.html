@@ -643,7 +643,7 @@
 </div>
 </div>
 <div>
-                    {% if user.active %}
+                    {% if (user.active if user.active is defined else user.get('enabled', True)) and not is_expired %}
                     <span class="status-badge status-active">
 <i data-lucide="check-circle" style="width:14px; height:14px;"></i><span data-i18n="active_and_authorized">فعال و مجاز</span></span>
                     {% else %}
@@ -670,7 +670,7 @@
 </div>
 <div class="stat-box">
 <div class="stat-label" data-i18n="sub_simultaneous_conn">تعداد اتصال همزمان</div>
-<div class="stat-val">{{ user.simultaneous_use or 2 }} <span data-i18n="common_user_unit">کاربر</span></div>
+<div class="stat-val">{% if proto_type == 'singbox' %}{{ user.max_connections_formatted or 'نامحدود' }}{% else %}{{ user.simultaneous_use or 2 }} <span data-i18n="common_user_unit">کاربر</span>{% endif %}</div>
 </div>
 </div>
 </div>
@@ -684,10 +684,20 @@
 <span data-i18n="compatible_with_all_modern_clients_" style="font-size:11px; color:var(--text-muted);">سازگار با تمامی کلاینت‌های مدرن و نرم‌افزار اختصاصی</span>
 </div>
 <div style="display:flex; gap:8px; flex-wrap:wrap;">
+{% if settings.enable_bpf|default(true) and (proto_type == 'singbox' or not settings.separate_singbox|default(true)) %}
+<a class="btn" href="/sub/{{ sub_token }}/singbox.bpf" download="MHPanel-{{ username }}.bpf" style="background:linear-gradient(135deg,#8b5cf6,#6366f1); color:#ffffff; text-decoration:none; display:inline-flex; align-items:center; gap:6px; font-weight:700;">
+<i data-lucide="package" style="width:15px; height:15px;"></i><span>دانلود پروفایل Sing-box (.bpf)</span></a>
+<a class="btn btn-secondary" href="/sub/{{ sub_token }}/singbox.json?download=1" download="MHPanel-{{ username }}-SingBox.json" style="text-decoration:none; display:inline-flex; align-items:center; gap:6px;">
+<i data-lucide="file-json" style="width:14px; height:14px;"></i><span>دانلود Sing-box (.json)</span></a>
+{% endif %}
+{% if not (proto_type == 'singbox' and settings.separate_singbox|default(true)) %}
 <a class="btn btn-primary" href="/sub/{{ sub_token }}/configs.zip" download="MHPanel-{{ username }}-configs.zip" style="text-decoration:none; display:inline-flex; align-items:center; gap:6px; font-weight:700;">
 <i data-lucide="download" style="width:15px; height:15px;"></i><span>دانلود کانفیگ</span></a>
+{% endif %}
 <button class="btn" onclick="copyText('{{ sub_url }}', 'لینک اشتراک کپی شد!')" type="button">
 <i data-lucide="copy" style="width:14px; height:14px;"></i><span data-i18n="copy_the_sub_link">کپی لینک ساب</span></button>
+<button class="btn btn-secondary" onclick="copyText('{{ sub_url.split('?')[0].rstrip('/') }}/b64', 'لینک ساب Base64 کپی شد!')" type="button">
+<i data-lucide="link" style="width:14px; height:14px;"></i><span>کپی ساب Base64</span></button>
 <button class="btn btn-secondary" onclick="showQrModal('{{ sub_url }}', 'اسکن لینک اشتراک')" type="button">
 <i data-lucide="qr-code" style="width:14px; height:14px;"></i><span data-i18n="show_qr">بارکد QR</span></button>
 <a class="btn btn-secondary" href="{{ sub_url }}?format=json" target="_blank">
@@ -700,6 +710,7 @@
 <span data-i18n="active_protocols_and_connection_spe">پروتکل‌های فعال و مشخصات اتصال</span>
 </div>
 <div class="protocols-list">
+{% if not (proto_type == 'singbox' and settings.separate_singbox|default(true)) %}
 <!-- 1. Cisco AnyConnect / OpenConnect -->
             {% if settings.protocols.ocserv %}
             <div class="proto-card">
@@ -910,6 +921,7 @@
 </div>
 </div>
             {% endif %}
+{% endif %}
 
             <!-- 7. TUIC & Shadowsocks -->
             {% if settings.protocols.tuic or settings.protocols.shadowsocks %}
@@ -1061,7 +1073,7 @@
         </div>
         {% endif %}
 <div class="footer">
-<div><span data-i18n="designed_and_managed_by">طراحی و مدیریت شده با</span><strong>MH Panel v1.8.1</strong></div>
+<div><span data-i18n="designed_and_managed_by">طراحی و مدیریت شده با</span><strong>MH Panel v1.8.2</strong></div>
 <div data-i18n="all_rights_are_reserved_for_the_use" style="margin-top:4px; opacity:0.7;">تمامی حقوق برای کاربر و سرور محفوظ است.</div>
 </div>
 </div>

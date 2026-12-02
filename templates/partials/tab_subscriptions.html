@@ -1,0 +1,149 @@
+<div id="tab-subscriptions" class="tab-pane">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px;">
+        <div>
+            <h2 style="margin:0; font-size:20px; font-weight:800; display:flex; align-items:center; gap:10px; color:var(--text-main);">
+                <i data-lucide="link-2" style="color:#8b5cf6; width:24px; height:24px;"></i>
+                <span>مدیریت جامع لینک‌های ساب (Subscriptions)</span>
+            </h2>
+            <p style="margin:4px 0 0; font-size:12.5px; color:var(--text-muted);">
+                تنظیم جداسازی لینک‌های Sing-box، AmneziaWG، WireGuard و سایر پروتکل‌ها، مدیریت دانلود پروفایل .bpf و مشاهده لینک اشتراک کاربران
+            </p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="loadSubscriptionsTab()">
+                <i data-lucide="refresh-cw" style="width:14px; height:14px;"></i>
+                <span>بروزرسانی لیست</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="switchTab('singbox'); if(typeof openSingboxSubSettingsModal==='function') openSingboxSubSettingsModal();" style="border-color:rgba(139,92,246,0.45); color:#8b5cf6;">
+                <i data-lucide="shield" style="width:14px; height:14px;"></i>
+                <span>تنظیمات دامنه و استتار Sing-box</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Stats Summary Row -->
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:12px; margin-bottom:18px;">
+        <div class="card" style="padding:14px 16px; margin:0;">
+            <div style="font-size:11.5px; color:var(--text-muted);">کل لینک‌های ساب</div>
+            <div id="sub-stat-all" style="font-size:22px; font-weight:800; margin-top:4px; color:var(--text-main);">0</div>
+        </div>
+        <div class="card" style="padding:14px 16px; margin:0; border-color:rgba(139,92,246,0.35);">
+            <div style="font-size:11.5px; color:#a78bfa;">Sing-box (JSON / .bpf)</div>
+            <div id="sub-stat-singbox" style="font-size:22px; font-weight:800; margin-top:4px; color:#8b5cf6;">0</div>
+        </div>
+        <div class="card" style="padding:14px 16px; margin:0; border-color:rgba(16,185,129,0.35);">
+            <div style="font-size:11.5px; color:#34d399;">AmneziaWG (جدا)</div>
+            <div id="sub-stat-awg" style="font-size:22px; font-weight:800; margin-top:4px; color:#10b981;">0</div>
+        </div>
+        <div class="card" style="padding:14px 16px; margin:0; border-color:rgba(59,130,246,0.35);">
+            <div style="font-size:11.5px; color:#60a5fa;">WireGuard (جدا)</div>
+            <div id="sub-stat-wg" style="font-size:22px; font-weight:800; margin-top:4px; color:#3b82f6;">0</div>
+        </div>
+        <div class="card" style="padding:14px 16px; margin:0; border-color:rgba(245,158,11,0.35);">
+            <div style="font-size:11.5px; color:#fbbf24;">SSH / Radius</div>
+            <div id="sub-stat-ssh" style="font-size:22px; font-weight:800; margin-top:4px; color:#f59e0b;">0</div>
+        </div>
+    </div>
+
+    <!-- Settings Card -->
+    <div class="card" style="padding:20px; margin-bottom:20px;">
+        <h3 style="margin:0 0 14px; font-size:15.5px; font-weight:700; display:flex; align-items:center; gap:8px; color:var(--text-main);">
+            <i data-lucide="sliders" style="color:#6366f1; width:18px; height:18px;"></i>
+            <span>تنظیمات تفکیک، پروفایل .bpf و ظاهر صفحه ساب</span>
+        </h3>
+
+        <form id="tab-sub-settings-form" onsubmit="saveSubscriptionsPageSettings(event)" style="display:flex; flex-direction:column; gap:16px;">
+            <!-- Separation & Format Controls -->
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:12px;">
+                <label style="display:flex; align-items:flex-start; gap:10px; padding:12px 14px; border-radius:10px; border:1px solid var(--border-color); background:rgba(139,92,246,0.06); cursor:pointer;">
+                    <input type="checkbox" id="sub-cfg-separate-singbox" checked style="margin-top:3px; width:17px; height:17px; accent-color:#8b5cf6; cursor:pointer;">
+                    <div>
+                        <div style="font-size:13px; font-weight:700; color:var(--text-main);">جداسازی لینک ساب Sing-box از سایر پروتکل‌ها</div>
+                        <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">لینک‌های Sing-box با SSH/OpenVPN/Radius ترکیب نمی‌شوند و خروجی مجزا دارند.</div>
+                    </div>
+                </label>
+
+                <label style="display:flex; align-items:flex-start; gap:10px; padding:12px 14px; border-radius:10px; border:1px solid var(--border-color); background:rgba(16,185,129,0.06); cursor:pointer;">
+                    <input type="checkbox" id="sub-cfg-separate-wg-awg" checked style="margin-top:3px; width:17px; height:17px; accent-color:#10b981; cursor:pointer;">
+                    <div>
+                        <div style="font-size:13px; font-weight:700; color:var(--text-main);">جداسازی لینک ساب AmneziaWG و WireGuard</div>
+                        <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">مسیرهای دانلود .conf و لینک ساب WireGuard و AmneziaWG کاملاً مستقل هستند.</div>
+                    </div>
+                </label>
+
+                <label style="display:flex; align-items:flex-start; gap:10px; padding:12px 14px; border-radius:10px; border:1px solid var(--border-color); background:rgba(99,102,241,0.06); cursor:pointer;">
+                    <input type="checkbox" id="sub-cfg-enable-bpf" checked style="margin-top:3px; width:17px; height:17px; accent-color:#6366f1; cursor:pointer;">
+                    <div>
+                        <div style="font-size:13px; font-weight:700; color:var(--text-main);">فعال‌سازی فایل پروفایل .bpf سینگ‌باکس</div>
+                        <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">امکان دانلود فایل دودویی رسمی Sing-box (.bpf) همراه با آپدیت خودکار در صفحه ساب.</div>
+                    </div>
+                </label>
+            </div>
+
+            <!-- Branding & Interval -->
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px;">
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">نام برند / عنوان صفحه ساب</label>
+                    <input type="text" id="sub-cfg-brand-name" class="form-input" placeholder="MH Panel VIP" style="height:40px; border-radius:10px;">
+                </div>
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">زیرعنوان صفحه ساب</label>
+                    <input type="text" id="sub-cfg-brand-subtitle" class="form-input" placeholder="سامانه اشتراک اختصاصی..." style="height:40px; border-radius:10px;">
+                </div>
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">بازه آپدیت خودکار .bpf (دقیقه)</label>
+                    <input type="number" id="sub-cfg-bpf-interval" class="form-input" min="15" max="10080" value="1440" style="height:40px; border-radius:10px; direction:ltr; font-family:'JetBrains Mono', monospace;">
+                </div>
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">پشتیبانی تلگرام</label>
+                    <input type="text" id="sub-cfg-support" class="form-input" placeholder="@Support" style="height:40px; border-radius:10px; direction:ltr;">
+                </div>
+            </div>
+
+            <div class="form-group" style="margin:0;">
+                <label class="form-label">متن اطلاعیه صفحه ساب</label>
+                <input type="text" id="sub-cfg-announcement" class="form-input" placeholder="پیام راهنما برای کاربران..." style="height:40px; border-radius:10px;">
+            </div>
+
+            <div style="display:flex; justify-content:flex-end; gap:10px;">
+                <button type="submit" class="btn btn-primary" style="border-radius:10px; padding:9px 20px;">
+                    <i data-lucide="save" style="width:15px; height:15px;"></i>
+                    <span>ذخیره تنظیمات ساب</span>
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Directory Table Card -->
+    <div class="card" style="padding:20px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px;">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" id="sub-dir-filter-pills">
+                <button type="button" class="btn btn-primary btn-sm sub-filter-pill" data-filter="all" onclick="setSubListFilter('all', this)">همه</button>
+                <button type="button" class="btn btn-secondary btn-sm sub-filter-pill" data-filter="singbox" onclick="setSubListFilter('singbox', this)">Sing-box</button>
+                <button type="button" class="btn btn-secondary btn-sm sub-filter-pill" data-filter="amneziawg" onclick="setSubListFilter('amneziawg', this)">AmneziaWG</button>
+                <button type="button" class="btn btn-secondary btn-sm sub-filter-pill" data-filter="wireguard" onclick="setSubListFilter('wireguard', this)">WireGuard</button>
+                <button type="button" class="btn btn-secondary btn-sm sub-filter-pill" data-filter="ssh" onclick="setSubListFilter('ssh', this)">SSH / Radius</button>
+            </div>
+            <div style="min-width:220px; flex:1; max-width:320px;">
+                <input type="text" id="sub-dir-search" class="form-input" placeholder="جستجوی نام کاربری یا توکن..." oninput="renderSubscriptionsTable()" style="height:38px; border-radius:10px;">
+            </div>
+        </div>
+
+        <div style="overflow-x:auto;">
+            <table class="data-table" style="width:100%; border-collapse:collapse;">
+                <thead>
+                    <tr style="border-bottom:1px solid var(--border-color);">
+                        <th style="text-align:right; padding:10px;">کاربر</th>
+                        <th style="text-align:right; padding:10px;">بخش / پروتکل</th>
+                        <th style="text-align:right; padding:10px;">وضعیت</th>
+                        <th style="text-align:right; padding:10px;">انقضا / مصرف</th>
+                        <th style="text-align:left; padding:10px;">لینک‌ها و دانلود</th>
+                    </tr>
+                </thead>
+                <tbody id="sub-dir-tbody">
+                    <tr><td colspan="5" style="text-align:center; padding:24px; color:var(--text-muted);">در حال بارگذاری...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>

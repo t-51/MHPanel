@@ -9056,6 +9056,10 @@
             if (typeof fetchAwgWarpStatus === 'function') fetchAwgWarpStatus();
         } else if (tabId === "servers") {
             fetchServers();
+        } else if (tabId === "subscriptions") {
+            if (typeof loadSubscriptionsTab === "function") loadSubscriptionsTab();
+        } else if (tabId === "decoy") {
+            if (typeof loadDecoyWpStatus === "function") loadDecoyWpStatus();
         } else if (tabId === "tuic") {
             fetchTuicConfig();
             fetchProtocolUsers('tuic');
@@ -20038,8 +20042,8 @@ SlowDNS Pubkey: ${slowdnsKey}`;
             const res = await fetch("/api/system/check_update");
             const data = await res.json();
             if (res.ok && data.success) {
-                if (curVerEl) curVerEl.innerText = "v" + (data.current_version || "1.8.1");
-                if (latVerEl) latVerEl.innerText = "v" + (data.latest_version || "1.8.1");
+                if (curVerEl) curVerEl.innerText = "v" + (data.current_version || "1.8.2");
+                if (latVerEl) latVerEl.innerText = "v" + (data.latest_version || "1.8.2");
 
                 if (data.has_update) {
                     if (badge) badge.style.display = "inline-flex";
@@ -20073,7 +20077,7 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                         statusEl.innerHTML = `
                             <div style="color:var(--text-main); font-weight:600; display:flex; align-items:center; gap:6px;">
                                 <i data-lucide="check-circle" style="width:16px; height:16px; color:#10b981;"></i>
-                                <span>شما در حال حاضر از جدیدترین نسخه پایدار MH Panel (نسخه ${data.current_version || '1.8.1'}) استفاده می‌فرمایید.</span>
+                                <span>شما در حال حاضر از جدیدترین نسخه پایدار MH Panel (نسخه ${data.current_version || '1.8.2'}) استفاده می‌فرمایید.</span>
                             </div>
                             ${data.release_name ? `<div style="font-size:12px; color:#6366f1; margin-top:8px; font-weight:700;">آخرین ریلیز گیت‌هاب: ${data.release_name}</div>` : ''}
                             ${data.commit_message ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">آخرین کامیت: <code>${data.commit_message}</code></div>` : ''}
@@ -20082,7 +20086,7 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                                     <i data-lucide="external-link" style="width:13px; height:13px;"></i> <span>مشاهده صفحه Release در گیت‌هاب</span>
                                 </a>
                                 <a href="${data.zipball_url || '#'}" target="_blank" class="btn btn-secondary btn-sm" style="font-size:11.5px; padding:5px 12px; display:inline-flex; align-items:center; gap:5px;">
-                                    <i data-lucide="download" style="width:13px; height:13px;"></i> <span>دانلود مستقیم پکیج v${data.current_version || '1.8.1'}</span>
+                                    <i data-lucide="download" style="width:13px; height:13px;"></i> <span>دانلود مستقیم پکیج v${data.current_version || '1.8.2'}</span>
                                 </a>
                             </div>
                         `;
@@ -31371,11 +31375,19 @@ SlowDNS Pubkey: ${slowdnsKey}`;
             if (res.ok && data.success) {
                 const isDeployed = data.deployed;
                 const statusBadge = document.getElementById("decoy-wp-status-badge");
+                const modalStatusText = document.getElementById("decoy-status-text");
+                const modalDetailsSub = document.getElementById("decoy-details-sub");
                 const domainInp = document.getElementById("decoy-wp-domain");
+                const modalDomainInp = document.getElementById("decoy-input-domain");
                 const titleInp = document.getElementById("decoy-wp-site-title");
+                const modalTitleInp = document.getElementById("decoy-input-title");
                 const themeSel = document.getElementById("decoy-wp-theme");
+                const modalThemeSel = document.getElementById("decoy-input-theme");
                 const pathText = document.getElementById("decoy-wp-path-text");
                 const removeBtn = document.getElementById("decoy-wp-remove-btn");
+                const modalRemoveBtn = document.getElementById("decoy-remove-btn");
+                const tabPreview = document.getElementById("decoy-tab-preview-link");
+                const modalPreview = document.getElementById("decoy-preview-link");
 
                 if (statusBadge) {
                     if (isDeployed) {
@@ -31388,17 +31400,32 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                         statusBadge.style.color = "#dc2626";
                     }
                 }
+                if (modalStatusText) {
+                    modalStatusText.textContent = isDeployed ? "وضعیت: فعال و نصب شده ✔" : "وضعیت: غیرفعال (نصب نشده)";
+                }
                 if (data.config) {
                     if (domainInp && data.config.domain) domainInp.value = data.config.domain;
+                    if (modalDomainInp && data.config.domain) modalDomainInp.value = data.config.domain;
                     if (titleInp && data.config.site_title) titleInp.value = data.config.site_title;
+                    if (modalTitleInp && data.config.site_title) modalTitleInp.value = data.config.site_title;
                     if (themeSel && data.config.theme) themeSel.value = data.config.theme;
+                    if (modalThemeSel && data.config.theme) modalThemeSel.value = data.config.theme;
+                    if (modalDetailsSub && data.config.domain) modalDetailsSub.textContent = data.config.domain;
+                    if (isDeployed && data.config.domain) {
+                        const url = `https://${data.config.domain}`;
+                        if (tabPreview) { tabPreview.href = url; tabPreview.style.display = "inline-flex"; }
+                        if (modalPreview) { modalPreview.href = url; modalPreview.style.display = "inline-flex"; }
+                    } else {
+                        if (tabPreview) tabPreview.style.display = "none";
+                        if (modalPreview) modalPreview.style.display = "none";
+                    }
                 }
                 if (pathText) {
                     pathText.textContent = data.path || "/www/wwwroot/decoy-wp";
                 }
-                if (removeBtn) {
-                    removeBtn.style.display = isDeployed ? "inline-flex" : "none";
-                }
+                if (removeBtn) removeBtn.style.display = isDeployed ? "inline-flex" : "none";
+                if (modalRemoveBtn) modalRemoveBtn.style.display = isDeployed ? "inline-flex" : "none";
+                if (window.lucide) lucide.createIcons();
             }
         } catch (e) {
             console.error("Failed to load Decoy WP status:", e);
@@ -31407,9 +31434,10 @@ SlowDNS Pubkey: ${slowdnsKey}`;
 
     async function submitDeployDecoyWp(e) {
         if (e && e.preventDefault) e.preventDefault();
-        const domain = (document.getElementById("decoy-wp-domain")?.value || "").trim();
-        const siteTitle = (document.getElementById("decoy-wp-site-title")?.value || "").trim();
-        const theme = document.getElementById("decoy-wp-theme")?.value || "twentyfourteen";
+        const isModalForm = e && e.target && e.target.id === "form-decoy-wp";
+        const domain = (document.getElementById(isModalForm ? "decoy-input-domain" : "decoy-wp-domain")?.value || "").trim();
+        const siteTitle = (document.getElementById(isModalForm ? "decoy-input-title" : "decoy-wp-site-title")?.value || "").trim();
+        const theme = document.getElementById(isModalForm ? "decoy-input-theme" : "decoy-wp-theme")?.value || "twentytwentythree";
         const tagline = (document.getElementById("decoy-wp-tagline")?.value || "").trim();
 
         if (!domain) {
@@ -34644,6 +34672,155 @@ function copyWorkerCodeToClipboard() {
         navigator.clipboard.writeText(txt.value);
         showToast("کد اسکریپت در کلیپ‌بورد کپی شد.", "success");
     }
+}
+
+let _subListItems = [];
+let _subListFilter = "all";
+
+async function loadSubscriptionsTab() {
+    try {
+        const [setRes, listRes] = await Promise.all([
+            fetch("/api/sub/settings"),
+            fetch("/api/sub/list")
+        ]);
+        const setData = await setRes.json();
+        if (setData && setData.success) {
+            const s = setData.settings || setData;
+            const elSepSb = document.getElementById("sub-cfg-separate-singbox");
+            const elSepWg = document.getElementById("sub-cfg-separate-wg-awg");
+            const elBpf = document.getElementById("sub-cfg-enable-bpf");
+            const elBrand = document.getElementById("sub-cfg-brand-name");
+            const elSub = document.getElementById("sub-cfg-brand-subtitle");
+            const elInt = document.getElementById("sub-cfg-bpf-interval");
+            const elSup = document.getElementById("sub-cfg-support");
+            const elAnn = document.getElementById("sub-cfg-announcement");
+            if (elSepSb) elSepSb.checked = s.separate_singbox !== false;
+            if (elSepWg) elSepWg.checked = s.separate_wg_awg !== false;
+            if (elBpf) elBpf.checked = s.enable_bpf !== false;
+            if (elBrand) elBrand.value = s.brand_name || s.title || "";
+            if (elSub) elSub.value = s.brand_subtitle || "";
+            if (elInt) elInt.value = s.bpf_auto_update_interval || 1440;
+            if (elSup) elSup.value = s.support_contact || setData.support_telegram || "";
+            if (elAnn) elAnn.value = s.announcement || "";
+        }
+
+        const listData = await listRes.json();
+        if (listData && listData.success) {
+            _subListItems = listData.items || [];
+            const c = listData.counts || {};
+            const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v ?? 0; };
+            setTxt("sub-stat-all", c.all);
+            setTxt("sub-stat-singbox", c.singbox);
+            setTxt("sub-stat-awg", c.amneziawg);
+            setTxt("sub-stat-wg", c.wireguard);
+            setTxt("sub-stat-ssh", c.ssh);
+            renderSubscriptionsTable();
+        }
+    } catch (e) {
+        console.error("loadSubscriptionsTab error:", e);
+        if (typeof showToast === "function") showToast("خطا در بارگذاری اطلاعات ساب", "error");
+    }
+}
+
+async function saveSubscriptionsPageSettings(e) {
+    if (e) e.preventDefault();
+    try {
+        const payload = {
+            separate_singbox: Boolean(document.getElementById("sub-cfg-separate-singbox")?.checked),
+            separate_wg_awg: Boolean(document.getElementById("sub-cfg-separate-wg-awg")?.checked),
+            enable_bpf: Boolean(document.getElementById("sub-cfg-enable-bpf")?.checked),
+            brand_name: (document.getElementById("sub-cfg-brand-name")?.value || "").trim(),
+            title: (document.getElementById("sub-cfg-brand-name")?.value || "").trim(),
+            brand_subtitle: (document.getElementById("sub-cfg-brand-subtitle")?.value || "").trim(),
+            bpf_auto_update_interval: parseInt(document.getElementById("sub-cfg-bpf-interval")?.value || "1440", 10) || 1440,
+            support_contact: (document.getElementById("sub-cfg-support")?.value || "").trim(),
+            announcement: (document.getElementById("sub-cfg-announcement")?.value || "").trim()
+        };
+        const res = await fetch("/api/sub/settings", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            if (typeof showToast === "function") showToast("تنظیمات لینک‌های ساب با موفقیت ذخیره شد.", "success");
+        } else {
+            if (typeof showToast === "function") showToast(data?.error || "خطا در ذخیره تنظیمات", "error");
+        }
+    } catch (err) {
+        if (typeof showToast === "function") showToast("خطا در ارتباط با سرور", "error");
+    }
+}
+
+function setSubListFilter(filterVal, btn) {
+    _subListFilter = filterVal || "all";
+    document.querySelectorAll(".sub-filter-pill").forEach(b => {
+        b.classList.remove("btn-primary");
+        b.classList.add("btn-secondary");
+    });
+    if (btn) {
+        btn.classList.remove("btn-secondary");
+        btn.classList.add("btn-primary");
+    }
+    renderSubscriptionsTable();
+}
+
+function _copySubValue(val, label) {
+    if (!val) return;
+    navigator.clipboard.writeText(val);
+    if (typeof showToast === "function") showToast(`${label} کپی شد.`, "success");
+}
+
+function renderSubscriptionsTable() {
+    const tbody = document.getElementById("sub-dir-tbody");
+    if (!tbody) return;
+    const q = (document.getElementById("sub-dir-search")?.value || "").trim().toLowerCase();
+    const filtered = _subListItems.filter(it => {
+        if (_subListFilter !== "all" && it.proto_type !== _subListFilter) return false;
+        if (q) {
+            const hay = `${it.username || ""} ${it.sub_token || ""} ${it.proto_label || ""}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
+        return true;
+    });
+
+    if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--text-muted);">موردی یافت نشد.</td></tr>';
+        return;
+    }
+
+    const badgeColors = {
+        singbox: "background:rgba(139,92,246,0.18); color:#a78bfa; border:1px solid rgba(139,92,246,0.35);",
+        amneziawg: "background:rgba(16,185,129,0.18); color:#34d399; border:1px solid rgba(16,185,129,0.35);",
+        wireguard: "background:rgba(59,130,246,0.18); color:#60a5fa; border:1px solid rgba(59,130,246,0.35);",
+        ssh: "background:rgba(245,158,11,0.18); color:#fbbf24; border:1px solid rgba(245,158,11,0.35);"
+    };
+
+    tbody.innerHTML = filtered.slice(0, 200).map(it => {
+        const esc = s => String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+        const statusHtml = it.active
+            ? '<span style="color:#10b981; font-weight:700; font-size:12px;">فعال</span>'
+            : '<span style="color:#ef4444; font-weight:700; font-size:12px;">منقضی / مسدود</span>';
+        const pStyle = badgeColors[it.proto_type] || badgeColors.ssh;
+        let actions = `<button type="button" class="btn btn-secondary btn-sm" onclick="_copySubValue('${esc(it.sub_url)}','لینک وب ساب')">کپی وب‌ساب</button>`;
+        actions += ` <a class="btn btn-secondary btn-sm" href="${esc(it.sub_url)}" target="_blank">باز کردن</a>`;
+        if (it.proto_type === "singbox") {
+            actions += ` <button type="button" class="btn btn-secondary btn-sm" onclick="_copySubValue('${esc(it.json_url)}','لینک JSON')">JSON</button>`;
+            actions += ` <a class="btn btn-primary btn-sm" href="${esc(it.bpf_url)}" download>دانلود .bpf</a>`;
+            actions += ` <button type="button" class="btn btn-secondary btn-sm" onclick="_copySubValue('${esc(it.b64_url)}','لینک B64')">B64</button>`;
+        } else if (it.conf_url) {
+            actions += ` <a class="btn btn-primary btn-sm" href="${esc(it.conf_url)}" download>دانلود .conf</a>`;
+        } else if (it.b64_url) {
+            actions += ` <button type="button" class="btn btn-secondary btn-sm" onclick="_copySubValue('${esc(it.b64_url)}','لینک B64')">B64</button>`;
+        }
+        return `<tr>
+            <td style="padding:10px; font-weight:700;">${esc(it.username)}</td>
+            <td style="padding:10px;"><span style="padding:3px 9px; border-radius:8px; font-size:11.5px; font-weight:700; ${pStyle}">${esc(it.proto_label)}</span></td>
+            <td style="padding:10px;">${statusHtml}</td>
+            <td style="padding:10px; font-size:12px; color:var(--text-muted);">${esc(it.expire_date)} • ${esc(it.used_formatted)} / ${esc(it.limit_formatted)}</td>
+            <td style="padding:10px; text-align:left; white-space:nowrap; display:flex; gap:5px; justify-content:flex-end; flex-wrap:wrap;">${actions}</td>
+        </tr>`;
+    }).join("");
 }
 
 </script>

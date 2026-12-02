@@ -257,7 +257,7 @@ else:
     VPN_CERT_DIR = "/etc/vpn-ca"
     PANEL_SSL_DIR = "/etc/vpnpanel/ssl"
 
-PANEL_VERSION = "1.8.1"
+PANEL_VERSION = "1.8.2"
 GITHUB_REPO = "t-51/MHPanel"
 TOTP_CONFIG_FILE = "/www/wwwroot/mhpanel/totp_config.json"
 SUB_SETTINGS_FILE = "/www/wwwroot/mhpanel/sub_settings.json"
@@ -1523,9 +1523,15 @@ def get_sub_settings():
         "show_qr": True,
         "show_apps": True,
         "show_direct_links": True,
+        "separate_singbox": True,
+        "separate_wg_awg": True,
+        "enable_bpf": True,
+        "bpf_auto_update_interval": 1440,
         "protocols": {
-            "ocserv": True,
+            "singbox": True,
+            "amneziawg": True,
             "wireguard": True,
+            "ocserv": True,
             "openvpn": True,
             "sstp": True,
             "ikev2": True,
@@ -1540,7 +1546,11 @@ def get_sub_settings():
             with open(SUB_SETTINGS_FILE, "r", encoding="utf-8") as f:
                 d = json.load(f)
                 if isinstance(d, dict):
+                    protos = dict(default_settings["protocols"])
+                    if isinstance(d.get("protocols"), dict):
+                        protos.update(d["protocols"])
                     default_settings.update(d)
+                    default_settings["protocols"] = protos
         except Exception:
             pass
     return default_settings
@@ -1551,7 +1561,8 @@ def save_sub_settings(s):
         keys = [
             "title", "brand_name", "brand_subtitle", "logo_url", "accent_color",
             "announcement", "announcement_type", "channel_link", "contact_phone",
-            "custom_footer", "custom_css", "show_qr", "show_apps", "show_direct_links"
+            "custom_footer", "custom_css", "show_qr", "show_apps", "show_direct_links",
+            "separate_singbox", "separate_wg_awg", "enable_bpf", "bpf_auto_update_interval"
         ]
         for k in keys:
             if k in s:
@@ -2817,7 +2828,47 @@ def test_clean_ip_latency(ip, port=443, timeout=1.5):
     except Exception as e:
         return False, str(e)
 
-def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_code=None, enable_ech=None, enable_fragment=None):
+def _encode_uvarint(n):
+    """Encode an unsigned integer as LEB128 varint (compatible with Go varbin.WriteUvarint)."""
+    out = bytearray()
+    n = int(n)
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+def _write_bpf_string(buf, val):
+    raw = str(val or "").encode("utf-8")
+    buf.extend(_encode_uvarint(len(raw)))
+    buf.extend(raw)
+
+def encode_singbox_bpf(profile_name, config_dict, remote_url=None, auto_update=True, auto_update_interval=1440):
+    """
+    Encode a Sing-box configuration into official libbox .bpf (Binary Profile Format)
+    matching SagerNet/sing-box experimental/libbox/profile_import.go ProfileContent.Encode().
+    """
+    import gzip, struct
+    config_json = json.dumps(config_dict, indent=2, ensure_ascii=False)
+    body = bytearray()
+    _write_bpf_string(body, profile_name)
+    profile_type = 2 if remote_url else 0  # 0 = ProfileTypeLocal, 2 = ProfileTypeRemote
+    body.extend(struct.pack(">i", profile_type))
+    _write_bpf_string(body, config_json)
+    if profile_type != 0:
+        _write_bpf_string(body, remote_url)
+    if profile_type == 2:
+        interval = max(15, int(auto_update_interval or 1440))
+        body.extend(struct.pack(">?iq", bool(auto_update), interval, int(time.time())))
+
+    # MessageTypeProfileContent (0x03) + version (0x01) + gzip-compressed body
+    return b"\x03\x01" + gzip.compress(bytes(body))
+
+def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_code=None, enable_ech=None, enable_fragment=None, scope=None):
     clean_proxy_srv = get_valid_server_domain() or "vpn.kigaping.com"
     if is_sensitive_domain(clean_proxy_srv):
         clean_proxy_srv = "vpn.kigaping.com"
@@ -2842,12 +2893,24 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
     except Exception:
         pass
 
+    sub_s = get_sub_settings()
+    separate_sb = bool(sub_s.get("separate_singbox", True))
+    eff_scope = (scope or "").strip().lower()
+    if eff_scope not in ("singbox", "ssh", "all"):
+        if separate_sb:
+            eff_scope = "singbox" if sb_user else "ssh"
+        else:
+            eff_scope = "all"
+
+    include_singbox_inbounds = eff_scope in ("singbox", "all")
+    include_ssh_outbounds = eff_scope in ("ssh", "all")
+
     outbounds = []
     proxy_tags = []
     user_inbounds = sb_user.get("inbounds", []) if sb_user else []
 
     sb_file = "/etc/sing-box/config.json"
-    if os.path.exists(sb_file):
+    if include_singbox_inbounds and os.path.exists(sb_file):
         try:
             with open(sb_file, "r", encoding="utf-8") as f:
                 sb_cfg = json.load(f)
@@ -3032,16 +3095,42 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
                     }
 
                 elif itype == "shadowtls":
+                    st_ver = int(ib.get("version") or 3)
+                    st_pass = ib.get("password", "")
+                    if st_ver >= 3:
+                        st_users = ib.get("users") or []
+                        st_user_pwds = {u.get("password") for u in st_users if isinstance(u, dict) and u.get("password")}
+                        if password and (password in st_user_pwds or sb_user):
+                            st_pass = password
+                        elif st_users and isinstance(st_users[0], dict) and st_users[0].get("password"):
+                            st_pass = st_users[0]["password"]
                     ob = {
                         "type": "shadowtls",
                         "tag": out_tag,
                         "server": server_pub_ip,
                         "server_port": port,
-                        "version": ib.get("version", 3),
-                        "password": ib.get("password", ""),
-                        "tls": {"enabled": True, "server_name": ib.get("handshake", {}).get("server", "dl.google.com")},
-                        "detour": "MHPanel-shadowsocks-in"
+                        "version": st_ver,
+                        "password": st_pass,
+                        "tls": {"enabled": True, "server_name": ib.get("handshake", {}).get("server", "dl.google.com")}
                     }
+                    detour_ib_tag = ib.get("detour")
+                    detour_ib = next((x for x in sb_cfg.get("inbounds", []) if x.get("tag") == detour_ib_tag and x.get("type") == "shadowsocks"), None)
+                    _dis_st = apply_disguise_to_outbound(ob, ib)
+                    if _dis_st:
+                        outbounds.append(_dis_st)
+                        if detour_ib:
+                            ss_ob = {
+                                "type": "shadowsocks",
+                                "tag": f"{out_tag}-ss",
+                                "method": detour_ib.get("method", "2022-blake3-aes-128-gcm"),
+                                "password": detour_ib.get("password", ""),
+                                "detour": _dis_st["tag"]
+                            }
+                            outbounds.append(ss_ob)
+                            proxy_tags.append(ss_ob["tag"])
+                        else:
+                            proxy_tags.append(_dis_st["tag"])
+                    ob = None
 
                 elif itype in ["mixed", "socks", "http"]:
                     ob = {
@@ -3062,50 +3151,51 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
         except Exception as e:
             logger.error(f"Error building singbox outbounds from config: {e}")
 
-    # SSH outbounds (respect Origin Disguise to never leak origin IP)
-    _dis_cfg = get_effective_singbox_disguise()
-    if _dis_cfg.get("enabled"):
-        _ssh_ws_srv = (_dis_cfg.get("clean_ip") or _dis_cfg.get("server")) if _dis_cfg.get("mode") == "cdn" else _dis_cfg.get("server")
-        _ssh_ws_port = _dis_cfg.get("port") or 443
-        if _ssh_ws_srv:
+    # SSH outbounds (respect Origin Disguise & Sing-box separation)
+    if include_ssh_outbounds:
+        _dis_cfg = get_effective_singbox_disguise()
+        if _dis_cfg.get("enabled"):
+            _ssh_ws_srv = (_dis_cfg.get("clean_ip") or _dis_cfg.get("server")) if _dis_cfg.get("mode") == "cdn" else _dis_cfg.get("server")
+            _ssh_ws_port = _dis_cfg.get("port") or 443
+            if _ssh_ws_srv:
+                outbounds.append({
+                    "type": "ssh",
+                    "tag": "MHPanel-SSH-WS-443",
+                    "server": _ssh_ws_srv,
+                    "server_port": _ssh_ws_port,
+                    "user": username,
+                    "password": password
+                })
+                proxy_tags.append("MHPanel-SSH-WS-443")
+            if _dis_cfg.get("mode") == "relay" and _dis_cfg.get("server"):
+                outbounds.append({
+                    "type": "ssh",
+                    "tag": "MHPanel-SSH-Direct-22",
+                    "server": _dis_cfg["server"],
+                    "server_port": _dis_cfg.get("port") or 22,
+                    "user": username,
+                    "password": password
+                })
+                proxy_tags.append("MHPanel-SSH-Direct-22")
+        else:
+            ssh_tags = ["MHPanel-SSH-WS-443", "MHPanel-SSH-Direct-22"]
             outbounds.append({
                 "type": "ssh",
                 "tag": "MHPanel-SSH-WS-443",
-                "server": _ssh_ws_srv,
-                "server_port": _ssh_ws_port,
+                "server": domain,
+                "server_port": 443,
                 "user": username,
                 "password": password
             })
-            proxy_tags.append("MHPanel-SSH-WS-443")
-        if _dis_cfg.get("mode") == "relay" and _dis_cfg.get("server"):
             outbounds.append({
                 "type": "ssh",
                 "tag": "MHPanel-SSH-Direct-22",
-                "server": _dis_cfg["server"],
-                "server_port": _dis_cfg.get("port") or 22,
+                "server": server_pub_ip,
+                "server_port": 22,
                 "user": username,
                 "password": password
             })
-            proxy_tags.append("MHPanel-SSH-Direct-22")
-    else:
-        ssh_tags = ["MHPanel-SSH-WS-443", "MHPanel-SSH-Direct-22"]
-        outbounds.append({
-            "type": "ssh",
-            "tag": "MHPanel-SSH-WS-443",
-            "server": domain,
-            "server_port": 443,
-            "user": username,
-            "password": password
-        })
-        outbounds.append({
-            "type": "ssh",
-            "tag": "MHPanel-SSH-Direct-22",
-            "server": server_pub_ip,
-            "server_port": 22,
-            "user": username,
-            "password": password
-        })
-        proxy_tags.extend(ssh_tags)
+            proxy_tags.extend(ssh_tags)
 
     # SNI Spoofing: Cloud Clean IP & Fragment Outbounds for Sing-box (Per Operator)
     try:
@@ -3174,6 +3264,10 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
         logger.error(f"Error adding snispoof outbounds to singbox: {e}")
 
     valid_proxy_tags = [t for t in proxy_tags if t]
+    auto_proxy_tags = [
+        t for t in valid_proxy_tags
+        if not t.startswith("MHPanel-mixed") and "127.0.0.1:40443" not in t
+    ] or valid_proxy_tags
     selector_outbound = {
         "type": "selector",
         "tag": "🚀 انتخاب سرور (PROXY)",
@@ -3182,8 +3276,8 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
     urltest_outbound = {
         "type": "urltest",
         "tag": "⚡ خودکار سریع‌ترین (AUTO)",
-        "outbounds": list(valid_proxy_tags) if valid_proxy_tags else ["direct"],
-        "url": "http://cp.cloudflare.com/generate_204",
+        "outbounds": list(auto_proxy_tags) if auto_proxy_tags else ["direct"],
+        "url": "https://cp.cloudflare.com/generate_204",
         "interval": "3m",
         "tolerance": 50
     }
@@ -3207,10 +3301,10 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
                 },
                 {
                     "tag": "dns-direct",
-                    "type": "udp",
-                    "server": "8.8.8.8"
+                    "type": "local"
                 }
             ],
+            "final": "dns-remote",
             "strategy": "prefer_ipv4"
         },
         "inbounds": [
@@ -3272,7 +3366,7 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
         logger.error(f"Error injecting anti-dpi into singbox config: {e}")
     return res_singbox_cfg
 
-def generate_ssh_uris(username, password, domain, pub_ip):
+def generate_ssh_uris(username, password, domain, pub_ip, include_singbox=None):
     modes = generate_npv_all_modes(username, password, domain, pub_ip)
     uris = []
     # 1. Primary: NapsternetV / NetMod / Terminal ssh:// URIs
@@ -3280,33 +3374,37 @@ def generate_ssh_uris(username, password, domain, pub_ip):
         if m.get("uri"):
             uris.append(m["uri"])
 
-    # 2. Singbox / V2Ray inbounds if configured
-    try:
-        sb_file = "/etc/sing-box/config.json"
-        if os.path.exists(sb_file):
-            with open(sb_file, "r", encoding="utf-8") as f:
-                sb_cfg = json.load(f)
-            uinfo = get_ssh_user_info(username)
-            u_uuid = uinfo.get("uuid") or "1b4f4c94-0cfc-4d37-8e6d-6fa6b12f6b55"
-            if not password and uinfo.get("password"):
-                password = uinfo["password"]
-            target_u = {"username": username, "password": password, "uuid": u_uuid}
-            server_host = domain or pub_ip
-            for ib in sb_cfg.get("inbounds", []):
-                itype = ib.get("type")
-                if itype in ["vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "naive", "shadowtls", "mixed", "socks"]:
-                    is_real = ib.get("tls", {}).get("reality", {}).get("enabled")
-                    if is_real:
-                        for r_port in get_reality_candidate_ports():
-                            extra_link = generate_singbox_share_link(ib, server_host, target_user=target_u, override_port=r_port)
-                            if extra_link and extra_link not in uris:
-                                uris.append(extra_link)
-                    else:
-                        slink = generate_singbox_share_link(ib, server_host, target_user=target_u)
-                        if slink and slink not in uris:
-                            uris.append(slink)
-    except Exception as e:
-        logger.error(f"Error appending singbox links to subscription: {e}")
+    if include_singbox is None:
+        include_singbox = not bool(get_sub_settings().get("separate_singbox", True))
+
+    # 2. Singbox / V2Ray inbounds if configured and not separated
+    if include_singbox:
+        try:
+            sb_file = "/etc/sing-box/config.json"
+            if os.path.exists(sb_file):
+                with open(sb_file, "r", encoding="utf-8") as f:
+                    sb_cfg = json.load(f)
+                uinfo = get_ssh_user_info(username)
+                u_uuid = uinfo.get("uuid") or "1b4f4c94-0cfc-4d37-8e6d-6fa6b12f6b55"
+                if not password and uinfo.get("password"):
+                    password = uinfo["password"]
+                target_u = {"username": username, "password": password, "uuid": u_uuid}
+                server_host = domain or pub_ip
+                for ib in sb_cfg.get("inbounds", []):
+                    itype = ib.get("type")
+                    if itype in ["vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "naive", "shadowtls", "mixed", "socks"]:
+                        is_real = ib.get("tls", {}).get("reality", {}).get("enabled")
+                        if is_real:
+                            for r_port in get_reality_candidate_ports():
+                                extra_link = generate_singbox_share_link(ib, server_host, target_user=target_u, override_port=r_port)
+                                if extra_link and extra_link not in uris:
+                                    uris.append(extra_link)
+                        else:
+                            slink = generate_singbox_share_link(ib, server_host, target_user=target_u)
+                            if slink and slink not in uris:
+                                uris.append(slink)
+        except Exception as e:
+            logger.error(f"Error appending singbox links to subscription: {e}")
 
     return uris
 
@@ -3788,6 +3886,27 @@ def make_safe_tunnel_name(raw_name, port=None, fallback="cl"):
 
     return final_name
 
+def _compute_user_expiry_info(udata, used_gb=0.0):
+    """Compute (days_left, is_expired) from expire_date and optional traffic limit."""
+    days_left = None
+    is_expired = False
+    if isinstance(udata, dict) and udata.get("expire_date"):
+        try:
+            exp_date_str = str(udata["expire_date"]).split()[0]
+            exp_d = datetime.strptime(exp_date_str, "%Y-%m-%d").date()
+            diff = (exp_d - datetime.now().date()).days
+            is_expired = diff < 0
+            days_left = max(0, diff)
+        except Exception:
+            pass
+    try:
+        limit_gb = float(udata.get("limit_gb") or 0) if isinstance(udata, dict) else 0.0
+        if limit_gb > 0 and used_gb >= limit_gb:
+            is_expired = True
+    except (ValueError, TypeError):
+        pass
+    return days_left, is_expired
+
 @app.route("/sub/<sub_token>")
 def client_subscription_view(sub_token):
     ensure_all_users_sub_tokens()
@@ -3803,6 +3922,9 @@ def client_subscription_view(sub_token):
     ua = (request.headers.get("User-Agent") or "").lower()
 
     # Sing-box client application detection: Deliver native, valid Sing-box JSON profile
+    if fmt in ["bpf", "singbox-bpf"]:
+        return client_sub_singbox_bpf_download(sub_token)
+
     if fmt in ["singbox", "sing-box"] or (any(app in ua for app in ["sing-box", "singbox"]) and fmt not in ["b64", "base64", "html"]):
         return client_sub_singbox_download(sub_token)
 
@@ -3832,15 +3954,10 @@ def client_subscription_view(sub_token):
         if limit_gb and float(limit_gb) > 0:
             traffic_pct = min(100, round((used_gb / float(limit_gb)) * 100, 1))
             
-        days_left = None
-        if udata.get("expire_date"):
-            try:
-                exp_date_str = str(udata["expire_date"]).split()[0]
-                exp = datetime.strptime(exp_date_str, "%Y-%m-%d")
-                diff = (exp - datetime.now()).days
-                days_left = max(0, diff)
-            except Exception:
-                pass
+        days_left, is_expired = _compute_user_expiry_info(udata, used_gb=used_gb)
+        user_ctx = dict(udata) if isinstance(udata, dict) else {}
+        is_active = bool(user_ctx.get("active", True)) and not is_expired
+        user_ctx["active"] = is_active
                 
         # Multi-port endpoints
         target_port = mp_cfg.get("target_port")
@@ -3898,7 +4015,8 @@ def client_subscription_view(sub_token):
             username=uname,
             safe_username=safe_name,
             safe_tunnel_name=safe_tun_name,
-            user=udata,
+            user=user_ctx,
+            is_expired=is_expired,
             settings=settings,
             server_host=domain,
             server_port=target_port,
@@ -3915,11 +4033,17 @@ def client_subscription_view(sub_token):
             port_configs=port_configs,
             multiport_ports=mp_ports,
             multiport_list=mp_ports,
-            group=udata.get("group", "عمومی")
+            group=user_ctx.get("group", "عمومی")
         )
 
     # 2. Singbox User Subscription
     if proto_type == "singbox":
+        try:
+            fresh_sb = next((u for u in load_singbox_users() if u.get("sub_token") == sub_token or u.get("username") == uname), None)
+            if fresh_sb:
+                udata = fresh_sb
+        except Exception:
+            pass
         rx = udata.get("download_bytes", 0)
         tx = udata.get("upload_bytes", 0)
         used_bytes = udata.get("used_traffic_bytes", 0) or (rx + tx)
@@ -3928,6 +4052,10 @@ def client_subscription_view(sub_token):
         limit_gb_label = f"{limit_gb:g} GB" if limit_gb and float(limit_gb) > 0 else "نامحدود"
         traffic_pct = udata.get("traffic_percent", 0)
         days_left = udata.get("days_remaining")
+        is_expired = bool(udata.get("is_expired", False)) or bool(udata.get("is_quota_exceeded", False))
+        is_active = bool(udata.get("enabled", True)) and not is_expired
+        user_ctx = dict(udata) if isinstance(udata, dict) else {}
+        user_ctx["active"] = is_active
         sub_url = request.url
         ports = {
             "vless_reality": 20443,
@@ -3945,7 +4073,8 @@ def client_subscription_view(sub_token):
                 "protocol_type": "singbox",
                 "user": {
                     "username": uname,
-                    "active": udata.get("enabled", True),
+                    "active": is_active,
+                    "is_expired": is_expired,
                     "expire_date": udata.get("expire_date"),
                     "days_left": days_left,
                     "used_gb": used_gb,
@@ -3962,7 +4091,8 @@ def client_subscription_view(sub_token):
             "subscription.html",
             proto_type="singbox",
             username=uname,
-            user=udata,
+            user=user_ctx,
+            is_expired=is_expired,
             settings=settings,
             server_host=domain,
             sstp_host=domain,
@@ -3990,15 +4120,7 @@ def client_subscription_view(sub_token):
     if limit_gb and limit_gb > 0:
         traffic_pct = min(100, round((used_gb / limit_gb) * 100, 1))
     
-    days_left = None
-    if udata.get("expire_date"):
-        try:
-            exp_date_str = str(udata["expire_date"]).split()[0]
-            exp = datetime.strptime(exp_date_str, "%Y-%m-%d")
-            diff = (exp - datetime.now()).days
-            days_left = max(0, diff)
-        except Exception:
-            pass
+    days_left, is_expired = _compute_user_expiry_info(udata, used_gb=used_gb)
             
     sub_url = request.url
     ports = {
@@ -4050,11 +4172,14 @@ def client_subscription_view(sub_token):
     u_pwd = (udata.get("password") if isinstance(udata, dict) else "") or (get_ssh_user_info(uname) or {}).get("password", "")
     c_uris, f_uris = generate_snispoof_sub_uris(uname, u_pwd, u_uuid, domain, server_ip)
     cf_c = get_cloudflare_snispoof_config()
+    user_ctx = dict(udata) if isinstance(udata, dict) else {}
+    user_ctx["active"] = bool(user_ctx.get("active", True)) and not is_expired
     return render_template(
         "subscription.html",
         proto_type="radius",
         username=uname,
-        user=udata,
+        user=user_ctx,
+        is_expired=is_expired,
         settings=settings,
         server_host=domain,
         sstp_host=domain,
@@ -4130,6 +4255,12 @@ def client_subscription_conf_download(sub_token):
     uname, udata, proto_type = find_user_by_sub_token(sub_token)
     if not uname or "config" not in udata:
         return "Configuration Not Found", 404
+    sub_s = get_sub_settings()
+    if sub_s.get("separate_wg_awg", True):
+        if request.path.endswith("/wireguard.conf") and proto_type != "wireguard":
+            return "WireGuard configuration not available for AmneziaWG token", 404
+        if request.path.endswith("/amneziawg.conf") and proto_type != "amneziawg":
+            return "AmneziaWG configuration not available for WireGuard token", 404
     domain = get_server_domain() or get_server_public_ip()
     target_port = None
     if proto_type == "wireguard":
@@ -4459,11 +4590,7 @@ def client_sub_netmod_download(sub_token):
     resp.headers["Content-Disposition"] = f'attachment; filename="MHPanel-{uname}-NetMod.json"'
     return resp
 
-@app.route("/sub/<sub_token>/singbox.json")
-def client_sub_singbox_download(sub_token):
-    uname, udata, proto_type = find_user_by_sub_token(sub_token)
-    if not uname:
-        return "Not Found", 404
+def _build_singbox_config_for_sub(sub_token, uname, udata, proto_type):
     uinfo = get_ssh_user_info(uname)
     pwd = (udata.get("password") if isinstance(udata, dict) else "") or uinfo.get("password", "")
     domain = get_panel_sub_domain() or get_server_domain() or get_server_public_ip()
@@ -4476,13 +4603,28 @@ def client_sub_singbox_download(sub_token):
     op_param = request.args.get("operator") or request.args.get("op")
     ech_param = request.args.get("ech")
     frag_param = request.args.get("frag") or request.args.get("fragment")
+    scope_param = request.args.get("scope")
+    if not scope_param:
+        separate_sb = bool(get_sub_settings().get("separate_singbox", True))
+        if separate_sb:
+            scope_param = "singbox" if proto_type == "singbox" else "ssh"
+        else:
+            scope_param = "all"
 
-    cfg = generate_singbox_ssh_config(
+    return generate_singbox_ssh_config(
         uname, pwd, domain, pub_ip,
         operator_code=op_param,
         enable_ech=(True if ech_param in ["1", "true"] else (False if ech_param in ["0", "false"] else None)),
-        enable_fragment=(True if frag_param in ["1", "true"] else (False if frag_param in ["0", "false"] else None))
+        enable_fragment=(True if frag_param in ["1", "true"] else (False if frag_param in ["0", "false"] else None)),
+        scope=scope_param
     )
+
+@app.route("/sub/<sub_token>/singbox.json")
+def client_sub_singbox_download(sub_token):
+    uname, udata, proto_type = find_user_by_sub_token(sub_token)
+    if not uname:
+        return "Not Found", 404
+    cfg = _build_singbox_config_for_sub(sub_token, uname, udata, proto_type)
     resp = Response(json.dumps(cfg, indent=2, ensure_ascii=False), mimetype="application/json; charset=utf-8")
     resp.headers["Access-Control-Allow-Origin"] = "*"
     resp.headers["profile-update-interval"] = "24"
@@ -4494,6 +4636,31 @@ def client_sub_singbox_download(sub_token):
         download = int(udata.get("download_bytes", 0))
         total_limit = int((float(udata.get("traffic_limit_gb", 0) or 0)) * (1024**3))
         resp.headers["subscription-userinfo"] = f"upload={upload}; download={download}; total={total_limit}; expire=0"
+    return resp
+
+@app.route("/sub/<sub_token>/singbox.bpf")
+@app.route("/sub/<sub_token>/profile.bpf")
+def client_sub_singbox_bpf_download(sub_token):
+    uname, udata, proto_type = find_user_by_sub_token(sub_token)
+    if not uname:
+        return "Not Found", 404
+    sub_s = get_sub_settings()
+    if not sub_s.get("enable_bpf", True):
+        return "BPF Profile Download Disabled", 403
+    cfg = _build_singbox_config_for_sub(sub_token, uname, udata, proto_type)
+    base_url = request.host_url.rstrip("/")
+    remote_url = f"{base_url}/sub/{sub_token}/singbox.json"
+    interval = int(sub_s.get("bpf_auto_update_interval") or 1440)
+    bpf_bytes = encode_singbox_bpf(
+        profile_name=f"MHPanel-{uname}",
+        config_dict=cfg,
+        remote_url=remote_url,
+        auto_update=True,
+        auto_update_interval=interval
+    )
+    resp = Response(bpf_bytes, mimetype="application/octet-stream")
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Content-Disposition"] = f'attachment; filename="MHPanel-{uname}.bpf"'
     return resp
 
 @app.route("/sub/<sub_token>/singbox-cloud.json")
@@ -4587,8 +4754,14 @@ def client_sub_b64(sub_token):
     disguise_cfg = get_effective_singbox_disguise()
     is_cdn_disguise = disguise_cfg.get("enabled") and disguise_cfg.get("mode") == "cdn"
 
+    sub_s = get_sub_settings()
+    separate_sb = bool(sub_s.get("separate_singbox", True))
+    scope_param = (request.args.get("scope") or "").strip().lower()
+    if scope_param == "all":
+        separate_sb = False
+
     uris = []
-    if proto_type == "singbox":
+    if proto_type == "singbox" or scope_param == "singbox":
         # Singbox local user: generate configs for all their assigned inbounds
         try:
             sb_file = "/etc/sing-box/config.json"
@@ -4624,11 +4797,11 @@ def client_sub_b64(sub_token):
         except Exception as e:
             logger.error(f"Error generating singbox sub links: {e}")
 
-        # Fallback to general uris if empty and not in strict CDN disguise
-        if not uris and not is_cdn_disguise:
-            uris = generate_ssh_uris(uname, pwd, domain, pub_ip)
+        # Fallback to general uris ONLY if Sing-box separation is disabled
+        if not uris and not is_cdn_disguise and not separate_sb:
+            uris = generate_ssh_uris(uname, pwd, domain, pub_ip, include_singbox=False)
     else:
-        uris = generate_ssh_uris(uname, pwd, domain, pub_ip)
+        uris = generate_ssh_uris(uname, pwd, domain, pub_ip, include_singbox=(not separate_sb))
 
     # Append separate Cloud Clean IP and Fragment configs to subscription
     u_uuid = (udata.get("uuid") if isinstance(udata, dict) else "") or uinfo.get("uuid", "")
@@ -4755,8 +4928,143 @@ def api_sub_settings():
         "show_qr": s.get("show_qr", True),
         "show_apps": s.get("show_apps", True),
         "show_direct_links": s.get("show_direct_links", True),
+        "separate_singbox": s.get("separate_singbox", True),
+        "separate_wg_awg": s.get("separate_wg_awg", True),
+        "enable_bpf": s.get("enable_bpf", True),
+        "bpf_auto_update_interval": s.get("bpf_auto_update_interval", 1440),
         "enabled_protocols": s.get("protocols", {})
     })
+
+@app.route("/api/sub/list", methods=["GET"])
+def api_sub_list():
+    if not check_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    ensure_all_users_sub_tokens()
+    panel_base = get_panel_sub_base_url().rstrip("/")
+    sb_settings = get_singbox_sub_settings()
+    if sb_settings.get("relay_worker_url"):
+        sb_base = sb_settings["relay_worker_url"].strip().rstrip("/")
+    elif sb_settings.get("custom_domain"):
+        cd = sb_settings["custom_domain"].strip()
+        cp = str(sb_settings.get("custom_port", "")).strip()
+        proto = sb_settings.get("protocol", "https")
+        port_suffix = f":{cp}" if cp and cp not in ["80", "443"] else ""
+        sb_base = f"{proto}://{cd}{port_suffix}"
+    else:
+        sb_base = panel_base
+
+    items = []
+
+    # 1. Sing-box users
+    try:
+        for u in load_singbox_users():
+            tok = u.get("sub_token", "")
+            if not tok:
+                continue
+            is_exp = bool(u.get("is_expired", False)) or bool(u.get("is_quota_exceeded", False))
+            active = bool(u.get("enabled", True)) and not is_exp
+            items.append({
+                "username": u.get("username", ""),
+                "proto_type": "singbox",
+                "proto_label": "Sing-box",
+                "active": active,
+                "is_expired": is_exp,
+                "expire_date": u.get("expire_date") or "نامحدود",
+                "used_formatted": u.get("used_traffic_formatted") or "0 B",
+                "limit_formatted": u.get("traffic_limit_formatted") or "نامحدود",
+                "sub_token": tok,
+                "sub_url": f"{sb_base}/sub/{tok}",
+                "json_url": f"{sb_base}/sub/{tok}/singbox.json",
+                "bpf_url": f"{sb_base}/sub/{tok}/singbox.bpf",
+                "b64_url": f"{sb_base}/sub/{tok}/b64",
+                "conf_url": ""
+            })
+    except Exception as e:
+        logger.error(f"Error listing singbox subs: {e}")
+
+    # 2. AmneziaWG & WireGuard users (strictly separated)
+    for ptype, label, fpath, conf_ep, traffic_fn in [
+        ("amneziawg", "AmneziaWG", "/www/wwwroot/mhpanel/awg_users.json", "amneziawg.conf", get_awg_traffic),
+        ("wireguard", "WireGuard", "/www/wwwroot/mhpanel/wg_users.json", "wireguard.conf", get_wg_traffic),
+    ]:
+        if os.path.exists(fpath):
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    wg_map = json.load(f)
+                tr_map = traffic_fn()
+                for pk, u in wg_map.items():
+                    tok = u.get("sub_token", "")
+                    if not tok:
+                        continue
+                    tr = tr_map.get(pk, {"rx": 0, "tx": 0})
+                    used_gb = round((tr.get("rx", 0) + tr.get("tx", 0)) / (1024**3), 2)
+                    _, is_exp = _compute_user_expiry_info(u, used_gb=used_gb)
+                    active = bool(u.get("active", True)) and not is_exp
+                    lim = u.get("limit_gb")
+                    items.append({
+                        "username": u.get("name") or f"{label}-User",
+                        "proto_type": ptype,
+                        "proto_label": label,
+                        "active": active,
+                        "is_expired": is_exp,
+                        "expire_date": u.get("expire_date") or "نامحدود",
+                        "used_formatted": f"{used_gb} GB",
+                        "limit_formatted": f"{lim} GB" if lim else "نامحدود",
+                        "sub_token": tok,
+                        "sub_url": f"{panel_base}/sub/{tok}",
+                        "json_url": "",
+                        "bpf_url": "",
+                        "b64_url": "",
+                        "conf_url": f"{panel_base}/sub/{tok}/{conf_ep}"
+                    })
+            except Exception as e:
+                logger.error(f"Error listing {ptype} subs: {e}")
+
+    # 3. SSH / Radius users
+    seen_ssh = set()
+    for fpath in ("/www/wwwroot/mhpanel/radius_users.json", "/www/wwwroot/mhpanel/ssh_users.json"):
+        if os.path.exists(fpath):
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    u_map = json.load(f)
+                for uname, u in u_map.items():
+                    if uname in seen_ssh:
+                        continue
+                    tok = u.get("sub_token", "")
+                    if not tok:
+                        continue
+                    seen_ssh.add(uname)
+                    used_gb = round((u.get("rx", 0) + u.get("tx", 0)) / (1024**3), 2)
+                    _, is_exp = _compute_user_expiry_info(u, used_gb=used_gb)
+                    active = bool(u.get("active", True)) and not is_exp
+                    lim = u.get("limit_gb")
+                    items.append({
+                        "username": uname,
+                        "proto_type": "ssh",
+                        "proto_label": "SSH / Radius",
+                        "active": active,
+                        "is_expired": is_exp,
+                        "expire_date": u.get("expire_date") or "نامحدود",
+                        "used_formatted": f"{used_gb} GB",
+                        "limit_formatted": f"{lim} GB" if lim else "نامحدود",
+                        "sub_token": tok,
+                        "sub_url": f"{panel_base}/sub/{tok}",
+                        "json_url": "",
+                        "bpf_url": "",
+                        "b64_url": f"{panel_base}/sub/{tok}/b64",
+                        "conf_url": ""
+                    })
+            except Exception as e:
+                logger.error(f"Error listing ssh/radius subs: {e}")
+
+    counts = {
+        "all": len(items),
+        "singbox": sum(1 for x in items if x["proto_type"] == "singbox"),
+        "amneziawg": sum(1 for x in items if x["proto_type"] == "amneziawg"),
+        "wireguard": sum(1 for x in items if x["proto_type"] == "wireguard"),
+        "ssh": sum(1 for x in items if x["proto_type"] == "ssh"),
+    }
+    return jsonify({"success": True, "items": items, "counts": counts})
 
 @app.route("/api/sub/logo/upload", methods=["POST"])
 def api_sub_logo_upload():
@@ -33479,10 +33787,11 @@ def apply_disguise_to_outbound(ob, ib, disguise_cfg=None):
         return ob
 
     # Relay mode: keep all protocols and original TLS/Reality SNI, route to relay VPS
-    if server:
-        ob["server"] = server
-    if port:
-        ob["server_port"] = port
+    if not ob.get("detour"):
+        if server:
+            ob["server"] = server
+        if port:
+            ob["server_port"] = port
     return ob
 
 def apply_disguise_to_share_link(link, ib=None, disguise_cfg=None):
@@ -34382,7 +34691,7 @@ def create_system_backup(backup_type="full", note=""):
     filepath = os.path.join(BACKUP_DIR, filename)
 
     metadata = {
-        "version": "1.8.1",
+        "version": "1.8.2",
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "backup_type": backup_type,
         "note": note,

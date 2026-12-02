@@ -1,0 +1,81 @@
+<div id="tab-decoy" class="tab-pane">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px;">
+        <div>
+            <h2 style="margin:0; font-size:20px; font-weight:800; display:flex; align-items:center; gap:10px; color:var(--text-main);">
+                <i data-lucide="globe-2" style="color:#f59e0b; width:24px; height:24px;"></i>
+                <span>استقرار سایت استتار و دامنه فریب (Anti-DPI Decoy / Fake Site)</span>
+            </h2>
+            <p style="margin:4px 0 0; font-size:12.5px; color:var(--text-muted);">
+                راه‌اندازی وبلاگ واقعی و استاندارد وردپرس روی سرور برای فریب سیستم‌های فیلترینگ، DPI و اسکنرهای فعال
+            </p>
+        </div>
+        <div style="display:flex; gap:8px;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="loadDecoyWpStatus()">
+                <i data-lucide="refresh-cw" style="width:14px; height:14px;"></i>
+                <span>بررسی وضعیت</span>
+            </button>
+        </div>
+    </div>
+
+    <div class="card" style="padding:20px; margin-bottom:18px; border-color:rgba(16,185,129,0.3);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+            <div style="display:flex; flex-direction:column; gap:6px;">
+                <div style="display:flex; align-items:center; gap:10px;">
+                    <span style="font-size:14px; font-weight:700; color:var(--text-main);">وضعیت سایت استتار وردپرس:</span>
+                    <span id="decoy-wp-status-badge" style="padding:4px 12px; border-radius:20px; font-size:12px; font-weight:700; background:rgba(148,163,184,0.18); color:var(--text-muted);">در حال بررسی...</span>
+                </div>
+                <div style="font-size:12px; color:var(--text-muted);">
+                    مسیر استقرار فایل‌ها: <code id="decoy-wp-path-text" style="font-family:'JetBrains Mono', monospace; direction:ltr;">/www/wwwroot/decoy-wp</code>
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <a id="decoy-tab-preview-link" href="#" target="_blank" class="btn btn-secondary btn-sm" style="display:none; align-items:center; gap:5px;">
+                    <i data-lucide="external-link" style="width:14px; height:14px;"></i>
+                    <span>مشاهده سایت</span>
+                </a>
+                <button type="button" class="btn btn-danger btn-sm" id="decoy-wp-remove-btn" onclick="removeDecoyWp()" style="display:none;">
+                    <i data-lucide="trash-2" style="width:14px; height:14px;"></i>
+                    <span>حذف سایت استتار</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="card" style="padding:22px;">
+        <h3 style="margin:0 0 16px; font-size:15.5px; font-weight:700; display:flex; align-items:center; gap:8px; color:var(--text-main);">
+            <i data-lucide="shield-check" style="color:#10b981; width:18px; height:18px;"></i>
+            <span>تنظیمات و نصب دامنه استتار (فیک‌سایت)</span>
+        </h3>
+
+        <form id="form-decoy-tab" onsubmit="submitDeployDecoyWp(event)" style="display:flex; flex-direction:column; gap:16px;">
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px;">
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">دامنه اختصاصی سایت استتار (Domain):</label>
+                    <input type="text" class="form-input" id="decoy-wp-domain" placeholder="blog.example.com" style="direction:ltr; font-family:'JetBrains Mono', monospace; height:40px; border-radius:10px;" required>
+                    <span style="font-size:11px; color:var(--text-muted); margin-top:4px; display:block;">رکورد A این دامنه باید به آی‌پی همین سرور متصل باشد.</span>
+                </div>
+
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">عنوان وبلاگ / سایت (Site Title):</label>
+                    <input type="text" class="form-input" id="decoy-wp-site-title" value="Cloud Computing &amp; Modern Dev Journal" placeholder="عنوان سایت..." style="height:40px; border-radius:10px;" required>
+                </div>
+
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">قالب ظاهری (Theme):</label>
+                    <select class="form-input" id="decoy-wp-theme" style="height:40px; border-radius:10px;">
+                        <option value="twentytwentythree" selected>Twenty Twenty-Three (تکنولوژی و کلود)</option>
+                        <option value="twentyfourteen">Twenty Fourteen (مجله خبری)</option>
+                        <option value="tech_minimal">Tech Minimal (مینیمال برنامه‌نویسی)</option>
+                    </select>
+                </div>
+            </div>
+
+            <div style="display:flex; justify-content:flex-end; gap:10px; border-top:1px solid var(--border-color); padding-top:14px;">
+                <button type="submit" class="btn btn-primary" style="background:linear-gradient(135deg, #059669 0%, #10b981 100%); border-radius:10px; padding:10px 22px;">
+                    <i data-lucide="wrench" style="width:15px; height:15px;"></i>
+                    <span>نصب و فعال‌سازی سایت استتار</span>
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
