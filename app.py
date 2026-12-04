@@ -15444,14 +15444,24 @@ def get_snispoof_reality_and_client_configs():
             with open(sb_cfg_file, "r", encoding="utf-8") as f:
                 sb_cfg = json.load(f)
             ib_reality = None
+            ib_reality_fallback = None
             for ib in sb_cfg.get("inbounds", []):
                 tls = ib.get("tls", {})
                 if tls.get("reality", {}).get("enabled"):
-                    ib_reality = ib
+                    if ib.get("type") == "vless":
+                        if not ib.get("transport") or ib.get("transport", {}).get("type") == "tcp":
+                            if not ib_reality:
+                                ib_reality = ib
+                        elif not ib_reality_fallback:
+                            ib_reality_fallback = ib
+                    elif not ib_reality_fallback:
+                        ib_reality_fallback = ib
                 if ib.get("type") == "trojan":
                     t_users = ib.get("users", [])
                     if t_users and t_users[0].get("password"):
                         r_trojan_pass = t_users[0]["password"]
+            if not ib_reality:
+                ib_reality = ib_reality_fallback
 
             if ib_reality:
                 listen_p = ib_reality.get("listen_port", 443)
@@ -31849,7 +31859,7 @@ def sync_singbox_users_to_config():
     for ib in cfg.get("inbounds", []):
         tag = ib.get("tag")
         itype = ib.get("type", "")
-        assigned = [u for u in active_users if tag in u.get("inbounds", [])]
+        assigned = [u for u in active_users if not u.get("inbounds") or tag in u.get("inbounds", [])]
 
         if itype in ["vless", "vmess"]:
             users_arr = []
@@ -33481,15 +33491,13 @@ def api_singbox_user_add():
     user_uuid = (req.get("uuid") or str(uuid.uuid4())).strip()
     user_pass = (req.get("password") or secrets.token_urlsafe(14)).strip()
     inbounds = req.get("inbounds")
-    if inbounds is None:
+    if not inbounds or not isinstance(inbounds, list):
         try:
             with open(SINGBOX_CONFIG_FILE, "r", encoding="utf-8") as f:
                 c = json.load(f)
                 inbounds = [ib.get("tag") for ib in c.get("inbounds", []) if ib.get("tag")]
         except Exception:
             inbounds = []
-    elif not isinstance(inbounds, list):
-        inbounds = []
 
     category = (req.get("category") or "عمومی (Default)").strip()
     cats = load_singbox_categories()
@@ -34311,15 +34319,13 @@ def api_singbox_users_bulk_add():
         expire_date = f"پس از اولین اتصال ({validity_days} روزه)"
 
     inbounds = req.get("inbounds")
-    if inbounds is None:
+    if not inbounds or not isinstance(inbounds, list):
         try:
             with open(SINGBOX_CONFIG_FILE, "r", encoding="utf-8") as f:
                 c = json.load(f)
                 inbounds = [ib.get("tag") for ib in c.get("inbounds", []) if ib.get("tag")]
         except Exception:
             inbounds = []
-    elif not isinstance(inbounds, list):
-        inbounds = []
 
     note = (req.get("note") or f"ساخت انبوه - {category}").strip()
 
