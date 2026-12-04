@@ -30500,14 +30500,6 @@ def build_default_singbox_full_suite():
                 }
             }
         },
-        # 4. VMess TCP (Direct / Plain)
-        {
-            "type": "vmess",
-            "tag": "vmess-in",
-            "listen": "::",
-            "listen_port": 20448,
-            "users": [{"name": "default-user", "uuid": vmess_uuid}]
-        },
         # 5. Shadowsocks 2022 Blake3
         {
             "type": "shadowsocks",
@@ -30540,13 +30532,6 @@ def build_default_singbox_full_suite():
                 "server_port": 443
             },
             "detour": "shadowsocks-in"
-        },
-        # 8. Mixed Proxy (SOCKS5 + HTTP)
-        {
-            "type": "mixed",
-            "tag": "mixed-in",
-            "listen": "::",
-            "listen_port": 2080,
         }
     ]
 
@@ -30568,114 +30553,6 @@ def build_default_singbox_full_suite():
                 except Exception: pass
 
         domain_inbounds = [
-            # VLESS WS TLS
-            {
-                "type": "vless",
-                "tag": "vless-ws-in",
-                "listen": "::",
-                "listen_port": 20451,
-                "users": [{"name": "default-user", "uuid": vless_uuid}],
-                "transport": {"type": "ws", "path": "/vless-ws"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # VLESS gRPC TLS
-            {
-                "type": "vless",
-                "tag": "vless-grpc-tls",
-                "listen": "::",
-                "listen_port": 20454,
-                "users": [{"name": "default-user", "uuid": vless_uuid}],
-                "transport": {"type": "grpc", "service_name": "vless-grpc-tls"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # VLESS HTTPUpgrade TLS
-            {
-                "type": "vless",
-                "tag": "vless-upgrade-tls",
-                "listen": "::",
-                "listen_port": 20455,
-                "users": [{"name": "default-user", "uuid": vless_uuid}],
-                "transport": {"type": "httpupgrade", "path": "/vless-up-tls"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # VLESS TCP TLS
-            {
-                "type": "vless",
-                "tag": "vless-tcp-tls",
-                "listen": "::",
-                "listen_port": 20456,
-                "users": [{"name": "default-user", "uuid": vless_uuid}],
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # VMess WS TLS
-            {
-                "type": "vmess",
-                "tag": "vmess-ws-tls",
-                "listen": "::",
-                "listen_port": 20457,
-                "users": [{"name": "default-user", "uuid": vmess_uuid}],
-                "transport": {"type": "ws", "path": "/vmess-ws"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # VMess gRPC TLS
-            {
-                "type": "vmess",
-                "tag": "vmess-grpc-tls",
-                "listen": "::",
-                "listen_port": 20458,
-                "users": [{"name": "default-user", "uuid": vmess_uuid}],
-                "transport": {"type": "grpc", "service_name": "vmess-grpc"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # VMess HTTPUpgrade TLS
-            {
-                "type": "vmess",
-                "tag": "vmess-upgrade-tls",
-                "listen": "::",
-                "listen_port": 20459,
-                "users": [{"name": "default-user", "uuid": vmess_uuid}],
-                "transport": {"type": "httpupgrade", "path": "/vmess-up"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # Trojan TCP TLS
-            {
-                "type": "trojan",
-                "tag": "trojan-in",
-                "listen": "::",
-                "listen_port": 20444,
-                "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # Trojan WS TLS
-            {
-                "type": "trojan",
-                "tag": "trojan-ws-tls",
-                "listen": "::",
-                "listen_port": 20460,
-                "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
-                "transport": {"type": "ws", "path": "/trojan-ws"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # Trojan gRPC TLS
-            {
-                "type": "trojan",
-                "tag": "trojan-grpc-tls",
-                "listen": "::",
-                "listen_port": 20461,
-                "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
-                "transport": {"type": "grpc", "service_name": "trojan-grpc"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # Trojan HTTPUpgrade TLS
-            {
-                "type": "trojan",
-                "tag": "trojan-upgrade-tls",
-                "listen": "::",
-                "listen_port": 20462,
-                "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
-                "transport": {"type": "httpupgrade", "path": "/trojan-up"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
             # Hysteria 2 Salamander Obfs
             {
                 "type": "hysteria2",
@@ -30706,15 +30583,6 @@ def build_default_singbox_full_suite():
                 "users": [{"name": "default-user", "uuid": tuic_uuid, "password": "TuicPass_" + secrets.token_hex(4)}],
                 "congestion_control": "bbr", "zero_rtt_handshake": True,
                 "tls": {"enabled": True, "server_name": valid_domain, "alpn": ["h3"], "certificate_path": cert_path, "key_path": key_path}
-            },
-            # NaiveProxy HTTP/2 TLS
-            {
-                "type": "naive",
-                "tag": "naive-in",
-                "listen": "::",
-                "listen_port": 20449,
-                "users": [{"username": "naiveuser", "password": "NaivePass_" + secrets.token_hex(4)}],
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
             }
         ]
         inbounds.extend(domain_inbounds)
