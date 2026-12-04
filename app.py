@@ -30615,10 +30615,24 @@ def build_default_singbox_full_suite():
                 "server": "dns-direct",
                 "strategy": "ipv4_only"
             },
+            "rule_set": [
+                (
+                    {"tag": "geosite-ir", "type": "local", "format": "binary", "path": "/etc/sing-box/rules/geosite-ir.srs"}
+                    if os.path.exists("/etc/sing-box/rules/geosite-ir.srs")
+                    else {"tag": "geosite-ir", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/chocolate4u/Iran-sing-box-rules/rule-set/geosite-ir.srs", "download_detour": "direct"}
+                ),
+                (
+                    {"tag": "geoip-ir", "type": "local", "format": "binary", "path": "/etc/sing-box/rules/geoip-ir.srs"}
+                    if os.path.exists("/etc/sing-box/rules/geoip-ir.srs")
+                    else {"tag": "geoip-ir", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs", "download_detour": "direct"}
+                )
+            ],
             "rules": [
                 {"action": "sniff"},
                 {"protocol": "dns", "outbound": "direct"},
-                {"ip_is_private": True, "outbound": "direct"}
+                {"ip_is_private": True, "outbound": "direct"},
+                {"domain_suffix": [".ir"], "outbound": "block"},
+                {"rule_set": ["geosite-ir", "geoip-ir"], "outbound": "block"}
             ]
         }
     })
