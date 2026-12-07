@@ -3664,3 +3664,69 @@
         </div>
     </div>
 </div>
+
+<!-- Modal: Smart Multi-Mode Sing-box Auto-Setup -->
+<div class="modal-overlay" id="modal-singbox-auto-suite" style="display: none; z-index: 9999;">
+    <div class="modal-content" style="max-width: 680px; width: 95%; max-height: 90vh; overflow-y: auto;">
+        <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 12px;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="font-size: 20px;">⚡</span>
+                <div>
+                    <h3 style="margin: 0; font-size: 16px;">راه‌اندازی هوشمند و انتخابی اینباندهای Sing-box</h3>
+                    <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">حالت‌ها و قابلیت‌های مورد نظر را انتخاب کنید؛ پنل پیامدها و هشدارهای هر ترکیب را نمایش می‌دهد.</div>
+                </div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="closeSingboxAutoSuiteModal()">✕</button>
+        </div>
+        <div style="padding: 16px 20px;">
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid rgba(16,185,129,0.35); border-radius: 10px; background: rgba(16,185,129,0.06); cursor: pointer;">
+                    <input type="checkbox" id="sb-auto-opt-antifilter" checked onchange="updateSingboxAutoSuiteGuidance()" style="margin-top: 3px; width: 16px; height: 16px;">
+                    <div style="flex: 1;">
+                        <div style="font-weight: 700; font-size: 13px; color: var(--text-primary);">🛡️ کانفیگ‌های ضد فیلترینگ استاندارد (Reality + TUIC + Hysteria2 + ShadowTLS + SS2022)</div>
+                        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.5;">پروتکل‌های مستقیم پرسرعت و مقاوم در برابر DPI. مناسب زمانی که IP سرور در ایران مسدود نشده است.</div>
+                    </div>
+                </label>
+
+                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid rgba(59,130,246,0.35); border-radius: 10px; background: rgba(59,130,246,0.06); cursor: pointer;">
+                    <input type="checkbox" id="sb-auto-opt-cdn" checked onchange="updateSingboxAutoSuiteGuidance()" style="margin-top: 3px; width: 16px; height: 16px;">
+                    <div style="flex: 1;">
+                        <div style="font-weight: 700; font-size: 13px; color: var(--text-primary);">☁️ کانفیگ‌های IP تمیز / Cloudflare CDN (VLESS-WS / VMess-WS / Trojan-WS)</div>
+                        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.5;">ضروری برای عبور از فیلترینگ وقتی IP سرور مسدود است؛ اتصال از طریق Clean IP کلودفلر بدون لو رفتن IP سرور. (نیازمند دامنه ثبت‌شده روی سرور)</div>
+                    </div>
+                </label>
+
+                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid rgba(139,92,246,0.35); border-radius: 10px; background: rgba(139,92,246,0.06); cursor: pointer;">
+                    <input type="checkbox" id="sb-auto-opt-ech-frag" checked onchange="updateSingboxAutoSuiteGuidance()" style="margin-top: 3px; width: 16px; height: 16px;">
+                    <div style="flex: 1;">
+                        <div style="font-weight: 700; font-size: 13px; color: var(--text-primary);">🧩 فعال‌سازی ECH و Fragment خودکار در سابسکریپشن (MCI / MTN / RTL)</div>
+                        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.5;">تزریق خودکار Fragment و ECH در لینک‌های اشتراک و فایل singbox.json برای شکستن تفتیش بسته (DPI).</div>
+                    </div>
+                </label>
+
+                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid rgba(245,158,11,0.35); border-radius: 10px; background: rgba(245,158,11,0.06); cursor: pointer;">
+                    <input type="checkbox" id="sb-auto-opt-block-ir" checked onchange="updateSingboxAutoSuiteGuidance()" style="margin-top: 3px; width: 16px; height: 16px;">
+                    <div style="flex: 1;">
+                        <div style="font-weight: 700; font-size: 13px; color: var(--text-primary);">🇮🇷 مسدودسازی دسترسی به سایت‌ها و IPهای ایرانی روی VPN</div>
+                        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.5;">افزودن قوانین geosite-ir، geoip-ir و دامنه‌های .ir به block برای جلوگیری از مصرف ترافیک ایران روی سرور خارج.</div>
+                    </div>
+                </label>
+
+                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid rgba(239,68,68,0.35); border-radius: 10px; background: rgba(239,68,68,0.06); cursor: pointer;">
+                    <input type="checkbox" id="sb-auto-opt-legacy" onchange="updateSingboxAutoSuiteGuidance()" style="margin-top: 3px; width: 16px; height: 16px;">
+                    <div style="flex: 1;">
+                        <div style="font-weight: 700; font-size: 13px; color: #ef4444;">⚠️ کانفیگ‌های عادی و قدیمی (بدون Reality — VMess ساده، TLS مستقیم، Naive، Mixed 2080)</div>
+                        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.5;">غیرریالتی و بدون پوشش CDN؛ ممکن است پورت/IP سرور را در برابر DPI و اسکنرها لو بدهد و ریسک فیلتر شدن را بالا ببرد.</div>
+                    </div>
+                </label>
+            </div>
+
+            <div id="sb-auto-suite-guidance" style="margin-top: 14px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border-color); background: var(--bg-secondary, rgba(0,0,0,0.2)); font-size: 12px; line-height: 1.65;"></div>
+
+            <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; border-top: 1px solid var(--border-color); padding-top: 14px;">
+                <button class="btn btn-secondary" type="button" onclick="closeSingboxAutoSuiteModal()">انصراف</button>
+                <button class="btn btn-gold" id="sb-auto-suite-submit-btn" type="button" onclick="submitSingboxAutoSuite()">⚡ ساخت و فعال‌سازی اینباندهای انتخابی</button>
+            </div>
+        </div>
+    </div>
+</div>

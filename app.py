@@ -30376,7 +30376,13 @@ def save_inbound_reality_metadata(tag: str, meta: dict):
     cfg["inbounds"][tag].update(meta)
     save_reality_rotation_config(cfg)
 
-def build_default_singbox_full_suite():
+def build_default_singbox_full_suite(options=None):
+    opts = options if isinstance(options, dict) else {}
+    include_antifilter = bool(opts.get("include_antifilter", True))
+    include_cdn_ws = bool(opts.get("include_cdn_ws", True))
+    include_legacy = bool(opts.get("include_legacy", False))
+    block_iran = bool(opts.get("block_iran", True))
+
     reality_priv = ""
     reality_pub = ""
     try:
@@ -30397,7 +30403,9 @@ def build_default_singbox_full_suite():
     valid_domain = get_valid_server_domain()
 
     # Core inbounds that work 100% on bare IP without any domain or SSL certificate
-    inbounds = [
+    inbounds = []
+    if include_antifilter:
+        inbounds.extend([
         # 1. VLESS Reality Vision (TCP) - Camouflage with Digikala
         {
             "type": "vless",
@@ -30533,7 +30541,24 @@ def build_default_singbox_full_suite():
             },
             "detour": "shadowsocks-in"
         }
-    ]
+        ])
+
+    if include_legacy:
+        inbounds.extend([
+            {
+                "type": "vmess",
+                "tag": "vmess-in",
+                "listen": "::",
+                "listen_port": 20448,
+                "users": [{"name": "default-user", "uuid": vmess_uuid}]
+            },
+            {
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": "::",
+                "listen_port": 2080,
+            }
+        ])
 
     # Only include TLS and domain-dependent inbounds if a valid registered domain is configured
     if valid_domain:
@@ -30552,70 +30577,187 @@ def build_default_singbox_full_suite():
                                    "-keyout", key_path, "-out", cert_path, f"-subj", f"/CN={valid_domain}"], capture_output=True)
                 except Exception: pass
 
-        domain_inbounds = [
-            # VLESS WS TLS (Cloudflare CDN / Anti-Block)
-            {
-                "type": "vless",
-                "tag": "vless-ws-in",
-                "listen": "::",
-                "listen_port": 20451,
-                "users": [{"name": "default-user", "uuid": vless_uuid}],
-                "transport": {"type": "ws", "path": "/vless-ws"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # VMess WS TLS (Cloudflare CDN / Anti-Block)
-            {
-                "type": "vmess",
-                "tag": "vmess-ws-tls",
-                "listen": "::",
-                "listen_port": 20457,
-                "users": [{"name": "default-user", "uuid": vmess_uuid}],
-                "transport": {"type": "ws", "path": "/vmess-ws"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # Trojan WS TLS (Cloudflare CDN / Anti-Block)
-            {
-                "type": "trojan",
-                "tag": "trojan-ws-tls",
-                "listen": "::",
-                "listen_port": 20460,
-                "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
-                "transport": {"type": "ws", "path": "/trojan-ws"},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # Hysteria 2 Salamander Obfs
-            {
-                "type": "hysteria2",
-                "tag": "hysteria2-in",
-                "listen": "::",
-                "listen_port": 20445,
-                "users": [{"name": "default-user", "password": "Hy2Pass_" + secrets.token_hex(4)}],
-                "up_mbps": 100, "down_mbps": 100,
-                "obfs": {"type": "salamander", "password": secrets.token_hex(8)},
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # Hysteria 2 Standard
-            {
-                "type": "hysteria2",
-                "tag": "hysteria2-standard",
-                "listen": "::",
-                "listen_port": 20463,
-                "users": [{"name": "default-user", "password": "Hy2Pass_" + secrets.token_hex(4)}],
-                "up_mbps": 100, "down_mbps": 100,
-                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-            },
-            # TUIC v5 BBR
-            {
-                "type": "tuic",
-                "tag": "tuic-in",
-                "listen": "::",
-                "listen_port": 20446,
-                "users": [{"name": "default-user", "uuid": tuic_uuid, "password": "TuicPass_" + secrets.token_hex(4)}],
-                "congestion_control": "bbr", "zero_rtt_handshake": True,
-                "tls": {"enabled": True, "server_name": valid_domain, "alpn": ["h3"], "certificate_path": cert_path, "key_path": key_path}
-            }
-        ]
+        domain_inbounds = []
+        if include_cdn_ws:
+            domain_inbounds.extend([
+                # VLESS WS TLS (Cloudflare CDN / Anti-Block)
+                {
+                    "type": "vless",
+                    "tag": "vless-ws-in",
+                    "listen": "::",
+                    "listen_port": 20451,
+                    "users": [{"name": "default-user", "uuid": vless_uuid}],
+                    "transport": {"type": "ws", "path": "/vless-ws"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                # VMess WS TLS (Cloudflare CDN / Anti-Block)
+                {
+                    "type": "vmess",
+                    "tag": "vmess-ws-tls",
+                    "listen": "::",
+                    "listen_port": 20457,
+                    "users": [{"name": "default-user", "uuid": vmess_uuid}],
+                    "transport": {"type": "ws", "path": "/vmess-ws"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                # Trojan WS TLS (Cloudflare CDN / Anti-Block)
+                {
+                    "type": "trojan",
+                    "tag": "trojan-ws-tls",
+                    "listen": "::",
+                    "listen_port": 20460,
+                    "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
+                    "transport": {"type": "ws", "path": "/trojan-ws"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+            ])
+
+        if include_antifilter:
+            domain_inbounds.extend([
+                # Hysteria 2 Salamander Obfs
+                {
+                    "type": "hysteria2",
+                    "tag": "hysteria2-in",
+                    "listen": "::",
+                    "listen_port": 20445,
+                    "users": [{"name": "default-user", "password": "Hy2Pass_" + secrets.token_hex(4)}],
+                    "up_mbps": 100, "down_mbps": 100,
+                    "obfs": {"type": "salamander", "password": secrets.token_hex(8)},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                # Hysteria 2 Standard
+                {
+                    "type": "hysteria2",
+                    "tag": "hysteria2-standard",
+                    "listen": "::",
+                    "listen_port": 20463,
+                    "users": [{"name": "default-user", "password": "Hy2Pass_" + secrets.token_hex(4)}],
+                    "up_mbps": 100, "down_mbps": 100,
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                # TUIC v5 BBR
+                {
+                    "type": "tuic",
+                    "tag": "tuic-in",
+                    "listen": "::",
+                    "listen_port": 20446,
+                    "users": [{"name": "default-user", "uuid": tuic_uuid, "password": "TuicPass_" + secrets.token_hex(4)}],
+                    "congestion_control": "bbr", "zero_rtt_handshake": True,
+                    "tls": {"enabled": True, "server_name": valid_domain, "alpn": ["h3"], "certificate_path": cert_path, "key_path": key_path}
+                },
+            ])
+
+        if include_legacy:
+            domain_inbounds.extend([
+                {
+                    "type": "vless",
+                    "tag": "vless-grpc-tls",
+                    "listen": "::",
+                    "listen_port": 20454,
+                    "users": [{"name": "default-user", "uuid": vless_uuid}],
+                    "transport": {"type": "grpc", "service_name": "vless-grpc-tls"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "vless",
+                    "tag": "vless-upgrade-tls",
+                    "listen": "::",
+                    "listen_port": 20455,
+                    "users": [{"name": "default-user", "uuid": vless_uuid}],
+                    "transport": {"type": "httpupgrade", "path": "/vless-up-tls"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "vless",
+                    "tag": "vless-tcp-tls",
+                    "listen": "::",
+                    "listen_port": 20456,
+                    "users": [{"name": "default-user", "uuid": vless_uuid}],
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "vmess",
+                    "tag": "vmess-grpc-tls",
+                    "listen": "::",
+                    "listen_port": 20458,
+                    "users": [{"name": "default-user", "uuid": vmess_uuid}],
+                    "transport": {"type": "grpc", "service_name": "vmess-grpc"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "vmess",
+                    "tag": "vmess-upgrade-tls",
+                    "listen": "::",
+                    "listen_port": 20459,
+                    "users": [{"name": "default-user", "uuid": vmess_uuid}],
+                    "transport": {"type": "httpupgrade", "path": "/vmess-up"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "trojan",
+                    "tag": "trojan-in",
+                    "listen": "::",
+                    "listen_port": 20444,
+                    "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "trojan",
+                    "tag": "trojan-grpc-tls",
+                    "listen": "::",
+                    "listen_port": 20461,
+                    "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
+                    "transport": {"type": "grpc", "service_name": "trojan-grpc"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "trojan",
+                    "tag": "trojan-upgrade-tls",
+                    "listen": "::",
+                    "listen_port": 20462,
+                    "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
+                    "transport": {"type": "httpupgrade", "path": "/trojan-up"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "naive",
+                    "tag": "naive-in",
+                    "listen": "::",
+                    "listen_port": 20449,
+                    "users": [{"username": "naiveuser", "password": "NaivePass_" + secrets.token_hex(4)}],
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+            ])
         inbounds.extend(domain_inbounds)
+
+    route_cfg = {
+        "default_domain_resolver": {
+            "server": "dns-direct",
+            "strategy": "ipv4_only"
+        },
+        "rules": [
+            {"action": "sniff"},
+            {"protocol": "dns", "outbound": "direct"},
+            {"ip_is_private": True, "outbound": "direct"}
+        ]
+    }
+    if block_iran:
+        route_cfg["rule_set"] = [
+            (
+                {"tag": "geosite-ir", "type": "local", "format": "binary", "path": "/etc/sing-box/rules/geosite-ir.srs"}
+                if os.path.exists("/etc/sing-box/rules/geosite-ir.srs")
+                else {"tag": "geosite-ir", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/chocolate4u/Iran-sing-box-rules/rule-set/geosite-ir.srs", "download_detour": "direct"}
+            ),
+            (
+                {"tag": "geoip-ir", "type": "local", "format": "binary", "path": "/etc/sing-box/rules/geoip-ir.srs"}
+                if os.path.exists("/etc/sing-box/rules/geoip-ir.srs")
+                else {"tag": "geoip-ir", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs", "download_detour": "direct"}
+            )
+        ]
+        route_cfg["rules"].extend([
+            {"domain_suffix": [".ir"], "outbound": "block"},
+            {"rule_set": ["geosite-ir", "geoip-ir"], "outbound": "block"}
+        ])
 
     return sanitize_singbox_config({
         "log": {
@@ -30640,31 +30782,7 @@ def build_default_singbox_full_suite():
             {"type": "direct", "tag": "direct"},
             {"type": "block", "tag": "block"}
         ],
-        "route": {
-            "default_domain_resolver": {
-                "server": "dns-direct",
-                "strategy": "ipv4_only"
-            },
-            "rule_set": [
-                (
-                    {"tag": "geosite-ir", "type": "local", "format": "binary", "path": "/etc/sing-box/rules/geosite-ir.srs"}
-                    if os.path.exists("/etc/sing-box/rules/geosite-ir.srs")
-                    else {"tag": "geosite-ir", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/chocolate4u/Iran-sing-box-rules/rule-set/geosite-ir.srs", "download_detour": "direct"}
-                ),
-                (
-                    {"tag": "geoip-ir", "type": "local", "format": "binary", "path": "/etc/sing-box/rules/geoip-ir.srs"}
-                    if os.path.exists("/etc/sing-box/rules/geoip-ir.srs")
-                    else {"tag": "geoip-ir", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs", "download_detour": "direct"}
-                )
-            ],
-            "rules": [
-                {"action": "sniff"},
-                {"protocol": "dns", "outbound": "direct"},
-                {"ip_is_private": True, "outbound": "direct"},
-                {"domain_suffix": [".ir"], "outbound": "block"},
-                {"rule_set": ["geosite-ir", "geoip-ir"], "outbound": "block"}
-            ]
-        }
+        "route": route_cfg
     })
 
 def ensure_singbox_default_config():
@@ -33304,8 +33422,27 @@ def api_singbox_init_defaults():
         return jsonify({"error": "Unauthorized"}), 401
     try:
         ensure_singbox_service()
+        req = request.get_json(silent=True) or {}
+        options = {
+            "include_antifilter": bool(req.get("include_antifilter", True)),
+            "include_cdn_ws": bool(req.get("include_cdn_ws", True)),
+            "include_legacy": bool(req.get("include_legacy", False)),
+            "block_iran": bool(req.get("block_iran", True)),
+        }
+        if not any([options["include_antifilter"], options["include_cdn_ws"], options["include_legacy"]]):
+            return jsonify({"error": "حداقل یکی از دسته‌های اینباند را انتخاب کنید."}), 400
 
-        full_cfg = build_default_singbox_full_suite()
+        if "enable_ech_fragment" in req:
+            try:
+                ad = get_anti_dpi_settings()
+                en = bool(req.get("enable_ech_fragment"))
+                ad["default_ech_enabled"] = en
+                ad["default_fragment_enabled"] = en
+                save_anti_dpi_settings(ad)
+            except Exception as ad_err:
+                logger.warning(f"Failed updating anti-dpi settings during init-defaults: {ad_err}")
+
+        full_cfg = build_default_singbox_full_suite(options=options)
         ok, err = validate_singbox_config(full_cfg)
         if not ok:
             return jsonify({"error": f"خطا در ایجاد کانفیگ پیش‌فرض: {err}"}), 400
@@ -33313,20 +33450,19 @@ def api_singbox_init_defaults():
         with open(SINGBOX_CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(full_cfg, f, indent=2, ensure_ascii=False)
 
+        sync_singbox_users_to_config()
         subprocess.run(["systemctl", "restart", SINGBOX_SERVICE_NAME], capture_output=True)
         sync_singbox_multiplexer_and_iptables()
 
         valid_domain = get_valid_server_domain()
-        if not valid_domain:
+        if not valid_domain and (options["include_cdn_ws"] or options["include_antifilter"]):
             msg = (
-                "توجه: دامنه‌ای برای سرور تنظیم نشده است. پروتکل‌های وابسته به دامنه و گواهی SSL "
-                "(شامل Trojan، VLESS-TLS، VMess-TLS، هیستریا، TUIC و NaiveProxy) به دلیل عدم امکان صدور گواهی معتبر روی IP و جلوگیری از خطای TLS Handshake ایجاد نشدند. "
-                "تنها اینباندهای Reality (شامل TCP، gRPC، HTTPUpgrade)، شادوساکس، شدوتلس و وی‌مس که نیازی به دامنه ندارند فعال شدند. "
-                "برای راه‌اندازی تمام پروتکل‌ها، لطفاً ابتدا یک دامنه معتبر در بخش تنظیمات ثبت فرمایید."
+                "توجه: دامنه‌ای برای سرور تنظیم نشده است؛ اینباندهای نیازمند گواهی SSL (مثل WS-TLS کلودفلر، Hysteria2 و TUIC) ساخته نشدند. "
+                "اینباندهای بدون نیاز به دامنه مطابق انتخاب شما فعال شدند."
             )
             has_warning = True
         else:
-            msg = "کلیه پروتکل‌های پیش‌فرض هسته Sing-box (شامل Reality، تروجان، هیستوریا، TUIC، شادوساکس، وی‌مس و...) با موفقیت ایجاد و فعال شدند."
+            msg = f"تعداد {len(full_cfg['inbounds'])} اینباند انتخابی Sing-box با موفقیت ایجاد و با کاربران همگام‌سازی شدند."
             has_warning = False
 
         return jsonify({

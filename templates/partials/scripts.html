@@ -23941,12 +23941,81 @@ SlowDNS Pubkey: ${slowdnsKey}`;
         });
     }
 
-    async function initializeDefaultSingboxSuite() {
-        if (!confirm("آیا تمایل دارید تمامی ۸ پروتکل اصلی هسته Sing-box (شامل VLESS Reality، تروجان، هیستوریا ۲، TUIC v5، شادوساکس، وی‌مس، نایوپروکسی و میکسد) به صورت کامپک و خودکار تنظیم و فعال شوند؟")) return;
+    function initializeDefaultSingboxSuite() {
+        const modal = document.getElementById("modal-singbox-auto-suite");
+        if (!modal) return;
+        modal.style.display = "flex";
+        updateSingboxAutoSuiteGuidance();
+    }
 
-        toggleLoading(true, "در حال تولید کلیدها و راه‌اندازی پروتکل‌های پیش‌فرض هسته...");
+    function closeSingboxAutoSuiteModal() {
+        const modal = document.getElementById("modal-singbox-auto-suite");
+        if (modal) modal.style.display = "none";
+    }
+
+    function updateSingboxAutoSuiteGuidance() {
+        const antiFilter = !!document.getElementById("sb-auto-opt-antifilter")?.checked;
+        const cdnWs = !!document.getElementById("sb-auto-opt-cdn")?.checked;
+        const echFrag = !!document.getElementById("sb-auto-opt-ech-frag")?.checked;
+        const blockIr = !!document.getElementById("sb-auto-opt-block-ir")?.checked;
+        const legacy = !!document.getElementById("sb-auto-opt-legacy")?.checked;
+        const box = document.getElementById("sb-auto-suite-guidance");
+        const btn = document.getElementById("sb-auto-suite-submit-btn");
+        if (!box) return;
+
+        const notes = [];
+        const anyInboundGroup = antiFilter || cdnWs || legacy;
+        if (!anyInboundGroup) {
+            notes.push('<div style="color:#ef4444; font-weight:700;">⛔ حداقل یکی از دسته‌های کانفیگ (ضد فیلترینگ استاندارد، IP تمیز CDN یا کانفیگ‌های عادی) را انتخاب کنید.</div>');
+        }
+        if (antiFilter && !cdnWs) {
+            notes.push('<div style="color:#f59e0b;">⚠️ <strong>هشدار مسدودی IP:</strong> حالت CDN (IP تمیز) انتخاب نشده است. اگر IP این سرور در ایران فیلتر شود، هیچ‌کدام از پروتکل‌های مستقیم (حتی Reality، TUIC و Hysteria2) کار نخواهند کرد.</div>');
+        }
+        if (cdnWs && !antiFilter) {
+            notes.push('<div style="color:#3b82f6;">ℹ️ <strong>حالت تماماً CDN:</strong> فقط کانفیگ‌های پشت کلودفلر ساخته می‌شوند. در زمان فیلتر بودن IP سرور کار می‌کنند، اما سرعت آن‌ها نسبت به Reality/Hysteria2 مستقیم کمتر است و حتماً باید دامنه کلودفلر + Clean IP تنظیم شده باشد.</div>');
+        }
+        if (antiFilter && cdnWs && !legacy) {
+            notes.push('<div style="color:#10b981;">✅ <strong>ترکیب پیشنهادی و امن:</strong> هم سرعت بالای Reality/Hysteria2/TUIC را دارید و هم در صورت مسدود شدن IP سرور، کانال پشتیبان کلودفلر (Clean IP) فعال است؛ بدون اینکه پورت‌های ناامن باز شوند.</div>');
+        }
+        if (echFrag) {
+            notes.push('<div style="color:#a78bfa;">🧩 <strong>ECH + Fragment:</strong> پارامترهای ضد DPI در لینک‌ها و فایل singbox.json تزریق می‌شوند. در کلاینت‌های مدرن (v2rayNG / sing-box / NikaNG) شانس عبور از فیلتر را بالا می‌برد، اما ممکن است در برخی کلاینت‌های قدیمی‌تر ECH پشتیبانی نشود یا اتصال اولیه کمی کندتر شود.</div>');
+        } else {
+            notes.push('<div style="color:#f59e0b;">⚠️ <strong>بدون Fragment/ECH:</strong> روی اینترنت اپراتورهایی که DPI شدید دارند (مثل همراه اول/ایرانسل) احتمال قطع شدن هندشیک TLS افزایش می‌یابد.</div>');
+        }
+        if (!blockIr) {
+            notes.push('<div style="color:#f59e0b;">⚠️ <strong>دسترسی ایران باز است:</strong> کاربران با VPN به سایت‌ها و بانک‌های ایرانی متصل می‌شوند که می‌تواند مصرف ترافیک سرور را بالا ببرد یا ریسک محدودیت ایجاد کند.</div>');
+        } else {
+            notes.push('<div style="color:var(--text-muted);">🇮🇷 <strong>بلاک ترافیک ایران فعال:</strong> دامنه‌های .ir و رنج IPهای ایران در هسته مسدود می‌شوند (تداخلی با هندشیک Reality ندارد).</div>');
+        }
+        if (legacy) {
+            notes.push('<div style="color:#ef4444; font-weight:600;">🚨 <strong>هشدار جدی امنیتی:</strong> فعال‌سازی کانفیگ‌های عادی (VMess ساده، Mixed 2080، TLS مستقیم) احتمال شناسایی توسط DPI، سوءاستفاده از پروکسی باز و فیلتر شدن IP سرور را به شدت افزایش می‌دهد.</div>');
+        }
+
+        notes.push('<div style="margin-top:6px; font-size:11px; color:var(--text-muted); border-top:1px dashed var(--border-color); padding-top:6px;">📌 توجه: اجرای این عملیات اینباندهای فعلی sing-box را مطابق انتخاب شما بازسازی کرده و کاربران موجود را به‌صورت خودکار روی اینباندهای جدید همگام‌سازی می‌کند.</div>');
+        box.innerHTML = notes.join("");
+        if (btn) btn.disabled = !anyInboundGroup;
+    }
+
+    async function submitSingboxAutoSuite() {
+        const payload = {
+            include_antifilter: !!document.getElementById("sb-auto-opt-antifilter")?.checked,
+            include_cdn_ws: !!document.getElementById("sb-auto-opt-cdn")?.checked,
+            enable_ech_fragment: !!document.getElementById("sb-auto-opt-ech-frag")?.checked,
+            block_iran: !!document.getElementById("sb-auto-opt-block-ir")?.checked,
+            include_legacy: !!document.getElementById("sb-auto-opt-legacy")?.checked
+        };
+        if (!payload.include_antifilter && !payload.include_cdn_ws && !payload.include_legacy) {
+            showToast("حداقل یک دسته اینباند انتخاب کنید.", "warning");
+            return;
+        }
+        closeSingboxAutoSuiteModal();
+        toggleLoading(true, "در حال تولید کلیدها و راه‌اندازی اینباندهای انتخابی...");
         try {
-            const res = await fetch("/api/singbox/init-defaults", { method: "POST" });
+            const res = await fetch("/api/singbox/init-defaults", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
             const data = await res.json();
             toggleLoading(false);
             if (res.ok && data.success) {
