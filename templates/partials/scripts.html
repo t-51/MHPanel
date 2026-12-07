@@ -23944,13 +23944,20 @@ SlowDNS Pubkey: ${slowdnsKey}`;
     function initializeDefaultSingboxSuite() {
         const modal = document.getElementById("modal-singbox-auto-suite");
         if (!modal) return;
+        if (modal.parentElement !== document.body) {
+            document.body.appendChild(modal);
+        }
         modal.style.display = "flex";
+        modal.classList.add("active");
         updateSingboxAutoSuiteGuidance();
     }
 
     function closeSingboxAutoSuiteModal() {
         const modal = document.getElementById("modal-singbox-auto-suite");
-        if (modal) modal.style.display = "none";
+        if (modal) {
+            modal.classList.remove("active");
+            modal.style.display = "none";
+        }
     }
 
     function updateSingboxAutoSuiteGuidance() {
