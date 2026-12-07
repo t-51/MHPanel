@@ -33416,6 +33416,332 @@ def api_singbox_logs():
         "log_source": log_src
     })
 
+_ISP_CACHE_FILE = "/etc/sing-box/isp_cache.json"
+_ISP_CACHE_MEM = {}
+_ISP_CACHE_LOCK = threading.Lock()
+
+IRAN_ASN_OPERATOR_MAP = {
+    "AS197207": "همراه اول (MCI)",
+    "AS44244": "ایرانسل (MTN Irancell)",
+    "AS57218": "رایتل (Rightel)",
+    "AS58224": "مخابرات ایران (TCI)",
+    "AS12880": "مخابرات / زیرساخت (TIC)",
+    "AS48159": "مخابرات ایران (TCI)",
+    "AS31549": "شاتل (Shatel)",
+    "AS43754": "آسیاتک (Asiatech)",
+    "AS49666": "های‌وب (HiWeb)",
+    "AS16322": "پارس‌آنلاین (ParsOnline)",
+    "AS50810": "مبین‌نت (MobinNet)",
+    "AS25184": "افرانت (Afranet)",
+    "AS42337": "رسپینا (Respina)",
+    "AS205647": "زی‌تل (ZiTel)",
+    "AS21341": "پیشگامان (Pishgaman)",
+    "AS48147": "صبانت (Sabanet)",
+    "AS6736": "فناوا (Fanava)",
+    "AS13335": "Cloudflare / CDN",
+    "AS209242": "Cloudflare / CDN",
+}
+
+def _load_isp_cache():
+    global _ISP_CACHE_MEM
+    with _ISP_CACHE_LOCK:
+        if not _ISP_CACHE_MEM and os.path.exists(_ISP_CACHE_FILE):
+            try:
+                with open(_ISP_CACHE_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    _ISP_CACHE_MEM.update(data)
+            except Exception:
+                pass
+        return _ISP_CACHE_MEM
+
+def _save_isp_cache():
+    with _ISP_CACHE_LOCK:
+        try:
+            os.makedirs(os.path.dirname(_ISP_CACHE_FILE), exist_ok=True)
+            with open(_ISP_CACHE_FILE, "w", encoding="utf-8") as f:
+                json.dump(_ISP_CACHE_MEM, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+def _is_private_or_local_ip(ip_str):
+    if not ip_str:
+        return True
+    s = str(ip_str).strip()
+    if s in ("127.0.0.1", "::1", "localhost"):
+        return True
+    if s.startswith(("10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.", "fe80:", "fc00:", "fd")):
+        return True
+    return False
+
+def _classify_ip_operator(ip_str, meta):
+    if _is_private_or_local_ip(ip_str):
+        return "لوکال / HAProxy", "LOCAL", ""
+    if not isinstance(meta, dict):
+        return "نامشخص", "UNK", ""
+    as_raw = str(meta.get("as") or "")
+    isp = str(meta.get("isp") or meta.get("org") or "").strip()
+    cc = str(meta.get("countryCode") or "").upper()
+    asn = as_raw.split()[0].upper() if as_raw else ""
+
+    if asn in IRAN_ASN_OPERATOR_MAP:
+        return IRAN_ASN_OPERATOR_MAP[asn], cc or "IR", isp
+
+    isp_l = isp.lower()
+    if "mobile communication company of iran" in isp_l or "mci" in isp_l:
+        return "همراه اول (MCI)", "IR", isp
+    if "irancell" in isp_l or "mtn" in isp_l:
+        return "ایرانسل (MTN Irancell)", "IR", isp
+    if "rightel" in isp_l:
+        return "رایتل (Rightel)", "IR", isp
+    if "telecommunication company of iran" in isp_l or "tci" in isp_l:
+        return "مخابرات ایران (TCI)", "IR", isp
+    if "shatel" in isp_l:
+        return "شاتل (Shatel)", "IR", isp
+    if "asiatech" in isp_l:
+        return "آسیاتک (Asiatech)", "IR", isp
+    if "hiweb" in isp_l:
+        return "های‌وب (HiWeb)", "IR", isp
+    if "parsonline" in isp_l:
+        return "پارس‌آنلاین (ParsOnline)", "IR", isp
+    if "mobinnet" in isp_l:
+        return "مبین‌نت (MobinNet)", "IR", isp
+    if "cloudflare" in isp_l:
+        return "Cloudflare / CDN", cc or "US", isp
+
+    if cc == "IR":
+        return f"سایر اپراتورهای ایران ({isp or asn or 'IR'})", "IR", isp
+    if cc:
+        return f"خارجی ({cc}{(' - ' + isp) if isp else ''})", cc, isp
+    return "نامشخص", "UNK", isp
+
+def batch_lookup_ip_isp(ip_list):
+    cache = _load_isp_cache()
+    now_ts = time.time()
+    to_query = []
+    for ip in ip_list:
+        if _is_private_or_local_ip(ip):
+            continue
+        ent = cache.get(ip)
+        if not ent or (now_ts - ent.get("ts", 0) > 86400 * 7):
+            to_query.append(ip)
+
+    if to_query:
+        # Query in chunks of 80 via ip-api.com/batch
+        for idx in range(0, min(len(to_query), 160), 80):
+            chunk = to_query[idx:idx+80]
+            try:
+                payload = json.dumps([{"query": x, "fields": "query,status,countryCode,isp,org,as"} for x in chunk]).encode("utf-8")
+                req = urllib.request.Request(
+                    "http://ip-api.com/batch",
+                    data=payload,
+                    headers={"Content-Type": "application/json", "User-Agent": "MHPanel/1.0"}
+                )
+                with urllib.request.urlopen(req, timeout=4.0) as resp:
+                    items = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                if isinstance(items, list):
+                    with _ISP_CACHE_LOCK:
+                        for item in items:
+                            if isinstance(item, dict) and item.get("status") == "success" and item.get("query"):
+                                _ISP_CACHE_MEM[item["query"]] = {
+                                    "countryCode": item.get("countryCode", ""),
+                                    "isp": item.get("isp", ""),
+                                    "org": item.get("org", ""),
+                                    "as": item.get("as", ""),
+                                    "ts": now_ts
+                                }
+            except Exception as e:
+                logger.warning(f"ISP batch lookup failed: {e}")
+        _save_isp_cache()
+
+    res = {}
+    for ip in ip_list:
+        op_name, cc, isp = _classify_ip_operator(ip, cache.get(ip))
+        res[ip] = {"operator": op_name, "country": cc, "isp": isp}
+    return res
+
+@app.route("/api/singbox/operator-analytics", methods=["GET"])
+def api_singbox_operator_analytics():
+    if not check_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    try:
+        active_inbounds = []
+        if os.path.exists(SINGBOX_CONFIG_FILE):
+            try:
+                with open(SINGBOX_CONFIG_FILE, "r", encoding="utf-8") as f:
+                    sb_cfg = json.load(f)
+                active_inbounds = [ib.get("tag") for ib in sb_cfg.get("inbounds", []) if ib.get("tag")]
+            except Exception:
+                pass
+
+        log_lines = []
+        if os.path.exists("/var/log/sing-box.log"):
+            try:
+                with open("/var/log/sing-box.log", "rb") as f:
+                    f.seek(0, os.SEEK_END)
+                    sz = f.tell()
+                    f.seek(max(0, sz - 262144))
+                    log_lines = f.read().decode("utf-8", errors="ignore").splitlines()
+            except Exception:
+                log_lines = []
+
+        cid_map = {}  # cid -> (ip, tag, ts)
+        events = []   # (ts, ip, tag, status, detail)
+
+        re_in_from = re.compile(r'^([+\-\d:\sT]+)\s+INFO\s+\[(\d+)\s+[^\]]+\]\s+inbound/[^\[]+\[([^\]]+)\]:\s+inbound connection from\s+([0-9a-fA-F\.:]+):(\d+)')
+        re_in_user = re.compile(r'^([+\-\d:\sT]+)\s+INFO\s+\[(\d+)\s+[^\]]+\]\s+inbound/[^\[]+\[([^\]]+)\]:\s+\[([^\]]+)\]\s+inbound connection to\s+(\S+)')
+        re_err = re.compile(r'^([+\-\d:\sT]+)\s+ERROR\s+\[(\d+)\s+[^\]]+\]\s+inbound/[^\[]+\[([^\]]+)\]:\s+process connection from\s+([0-9a-fA-F\.:]+):(\d+):\s*(.+)$')
+
+        for line in log_lines[-2500:]:
+            s = line.strip()
+            if not s:
+                continue
+            m = re_in_from.match(s)
+            if m:
+                ts_str, cid, tag, ip_raw, _ = m.groups()
+                ip_clean = ip_raw.strip("[]")
+                if ip_clean.startswith("::ffff:"):
+                    ip_clean = ip_clean[7:]
+                cid_map[cid] = (ip_clean, tag, ts_str.strip())
+                continue
+
+            m_u = re_in_user.match(s)
+            if m_u:
+                ts_str, cid, tag, uname, dest = m_u.groups()
+                info = cid_map.get(cid)
+                ip_clean = info[0] if info else "127.0.0.1"
+                events.append((ts_str.strip(), ip_clean, tag, "success", f"کاربر {uname} -> {dest}"))
+                continue
+
+            m_e = re_err.match(s)
+            if m_e:
+                ts_str, cid, tag, ip_raw, _, err_msg = m_e.groups()
+                ip_clean = ip_raw.strip("[]")
+                if ip_clean.startswith("::ffff:"):
+                    ip_clean = ip_clean[7:]
+                events.append((ts_str.strip(), ip_clean, tag, "error", err_msg.strip()))
+                continue
+
+        # Also incorporate active Clash API connections
+        live_conns = []
+        try:
+            req = urllib.request.Request("http://127.0.0.1:9095/connections")
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                cdata = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            for c in (cdata.get("connections") or [])[:100]:
+                meta = c.get("metadata") or {}
+                src_ip = str(meta.get("sourceIP") or "").strip("[]")
+                if src_ip.startswith("::ffff:"):
+                    src_ip = src_ip[7:]
+                if src_ip:
+                    inb = str(meta.get("inboundName") or meta.get("inbound") or meta.get("type") or "sing-box")
+                    live_conns.append({"ip": src_ip, "inbound": inb, "host": meta.get("host") or meta.get("destinationIP") or ""})
+        except Exception:
+            pass
+
+        unique_ips = list({ev[1] for ev in events} | {lc["ip"] for lc in live_conns})
+        isp_map = batch_lookup_ip_isp(unique_ips)
+
+        # Aggregate per operator -> per inbound
+        op_stats = {}
+        recent_list = []
+        for ts_str, ip_clean, tag, status, detail in reversed(events):
+            meta = isp_map.get(ip_clean, {"operator": "نامشخص", "country": "UNK", "isp": ""})
+            op_name = meta["operator"]
+            if len(recent_list) < 60:
+                recent_list.append({
+                    "time": ts_str,
+                    "ip": ip_clean,
+                    "operator": op_name,
+                    "country": meta["country"],
+                    "inbound": tag,
+                    "status": status,
+                    "detail": detail[:120]
+                })
+            o = op_stats.setdefault(op_name, {
+                "operator": op_name,
+                "country": meta["country"],
+                "ips": set(),
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "inbounds": {}
+            })
+            o["ips"].add(ip_clean)
+            o["total"] += 1
+            o["success"] += (1 if status == "success" else 0)
+            o["error"] += (1 if status == "error" else 0)
+            ib_stat = o["inbounds"].setdefault(tag, {"success": 0, "error": 0, "last_error": ""})
+            if status == "success":
+                ib_stat["success"] += 1
+            else:
+                ib_stat["error"] += 1
+                if not ib_stat["last_error"]:
+                    ib_stat["last_error"] = detail[:100]
+
+        operators_out = []
+        for op_name, o in op_stats.items():
+            working = []
+            unstable = []
+            failing = []
+            untested = []
+            for tag in active_inbounds:
+                st = o["inbounds"].get(tag)
+                if not st:
+                    untested.append(tag)
+                elif st["success"] > 0 and st["error"] <= st["success"]:
+                    working.append({"tag": tag, "success": st["success"], "error": st["error"]})
+                elif st["success"] > 0:
+                    unstable.append({"tag": tag, "success": st["success"], "error": st["error"], "last_error": st["last_error"]})
+                else:
+                    failing.append({"tag": tag, "error": st["error"], "last_error": st["last_error"]})
+
+            # Include any inbounds seen in logs that aren't in active_inbounds
+            for tag, st in o["inbounds"].items():
+                if tag not in active_inbounds:
+                    if st["success"] > 0 and st["error"] <= st["success"]:
+                        working.append({"tag": tag, "success": st["success"], "error": st["error"]})
+                    elif st["success"] > 0:
+                        unstable.append({"tag": tag, "success": st["success"], "error": st["error"], "last_error": st["last_error"]})
+                    else:
+                        failing.append({"tag": tag, "error": st["error"], "last_error": st["last_error"]})
+
+            operators_out.append({
+                "operator": op_name,
+                "country": o["country"],
+                "unique_ips": len(o["ips"]),
+                "total_conns": o["total"],
+                "success_conns": o["success"],
+                "error_conns": o["error"],
+                "working_inbounds": working,
+                "unstable_inbounds": unstable,
+                "failing_inbounds": failing,
+                "untested_inbounds": untested
+            })
+
+        operators_out.sort(key=lambda x: (0 if x["country"] == "IR" else 1, -x["total_conns"]))
+
+        live_out = []
+        for lc in live_conns[:40]:
+            meta = isp_map.get(lc["ip"], {"operator": "نامشخص", "country": "UNK"})
+            live_out.append({
+                "ip": lc["ip"],
+                "operator": meta["operator"],
+                "inbound": lc["inbound"],
+                "host": lc["host"]
+            })
+
+        return jsonify({
+            "success": True,
+            "operators": operators_out,
+            "recent_connections": recent_list,
+            "live_connections": live_out,
+            "active_inbounds": active_inbounds
+        })
+    except Exception as e:
+        logger.error(f"Error in api_singbox_operator_analytics: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
 @app.route("/api/singbox/init-defaults", methods=["POST"])
 def api_singbox_init_defaults():
     if not check_login():

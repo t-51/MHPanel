@@ -76,6 +76,9 @@
                 <i data-lucide="terminal" style="color: #10b981; width: 14px; height: 14px;"></i> <span>لاگ‌های زنده هسته (Live Logs)</span>
                 <span class="pulse-dot" style="width: 6px; height: 6px; background: #10b981; border-radius: 50%; display: inline-block;"></span>
             </button>
+            <button type="button" class="btn btn-sm btn-subtab" id="sb-subtab-btn-operators" onclick="switchSingboxSubTab('operators')" style="font-weight: 700; display: flex; align-items: center; gap: 6px; background: rgba(244, 63, 94, 0.1); color: #f43f5e; border: 1px solid rgba(244, 63, 94, 0.3);">
+                <i data-lucide="activity" style="color: #f43f5e; width: 14px; height: 14px;"></i> <span>📡 تحلیل اپراتورها و اتصالات</span>
+            </button>
             <button type="button" class="btn btn-sm btn-subtab" id="sb-subtab-btn-docs" onclick="openSingboxEncyclopedia()" style="font-weight: 800; font-size: 12px; display: flex; align-items: center; gap: 7px; background: linear-gradient(135deg, rgba(245, 158, 11, 0.16) 0%, rgba(236, 72, 153, 0.12) 100%); color: #f59e0b; border: 1.5px solid rgba(245, 158, 11, 0.45); padding: 6px 14px; border-radius: 8px;">
                 <i data-lucide="book-open" style="color: #f59e0b; width: 16px; height: 16px;"></i> <span>📖 دانشنامه پروتکل‌ها و SNI</span>
                 <span class="badge-pill" style="font-size: 10px; padding: 2px 6px; background: #f59e0b; color: #0f172a; font-weight: 800; border-radius: 4px;">Docs</span>
@@ -1178,6 +1181,49 @@
                         </tbody>
                     </table>
                 </div>
+            </div>
+        </div>
+
+        <div class="spec-card" id="sb-pane-operators" style="display: none; padding: 22px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+                <div>
+                    <h3 style="margin: 0; font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; color: var(--text-main);">
+                        <i data-lucide="activity" style="color: #f43f5e; width: 18px; height: 18px;"></i>
+                        <span>تحلیل اتصالات کلاینت‌ها بر اساس اپراتور (MCI / MTN / Rightel / TCI)</span>
+                    </h3>
+                    <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
+                        بررسی IP کلاینت‌ها، تشخیص اپراتور و مشخص کردن اینکه کدام کانفیگ‌ها روی هر اپراتور سالم هستند یا کار نمی‌کنند.
+                    </div>
+                </div>
+                <button class="btn btn-primary btn-sm" type="button" onclick="loadSingboxOperatorAnalytics()" style="display: flex; align-items: center; gap: 6px;">
+                    <i data-lucide="refresh-cw" style="width: 14px; height: 14px;"></i>
+                    <span>بروزرسانی تحلیل اپراتورها</span>
+                </button>
+            </div>
+
+            <div id="sb-op-analytics-cards" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; margin-bottom: 20px;">
+                <div style="padding: 18px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-subtle); border-radius: 10px;">
+                    در حال بارگذاری اطلاعات اپراتورها...
+                </div>
+            </div>
+
+            <h4 style="margin: 0 0 10px 0; font-size: 14px; font-weight: 700; color: var(--text-main);">اتصالات اخیر کلاینت‌ها (Recent Client Connections)</h4>
+            <div style="overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: 10px;">
+                <table class="data-table" style="width: 100%; border-collapse: collapse; font-size: 12px;">
+                    <thead>
+                        <tr style="background: var(--surface-secondary); text-align: right;">
+                            <th style="padding: 10px;">زمان</th>
+                            <th style="padding: 10px;">IP کلاینت</th>
+                            <th style="padding: 10px;">اپراتور (ISP)</th>
+                            <th style="padding: 10px;">اینباند / کانفیگ</th>
+                            <th style="padding: 10px;">وضعیت</th>
+                            <th style="padding: 10px;">جزئیات</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sb-op-analytics-recent-body">
+                        <tr><td colspan="6" style="padding: 16px; text-align: center; color: var(--text-muted);">در انتظار بارگذاری...</td></tr>
+                    </tbody>
+                </table>
             </div>
         </div>
 
