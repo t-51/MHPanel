@@ -30553,6 +30553,36 @@ def build_default_singbox_full_suite():
                 except Exception: pass
 
         domain_inbounds = [
+            # VLESS WS TLS (Cloudflare CDN / Anti-Block)
+            {
+                "type": "vless",
+                "tag": "vless-ws-in",
+                "listen": "::",
+                "listen_port": 20451,
+                "users": [{"name": "default-user", "uuid": vless_uuid}],
+                "transport": {"type": "ws", "path": "/vless-ws"},
+                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+            },
+            # VMess WS TLS (Cloudflare CDN / Anti-Block)
+            {
+                "type": "vmess",
+                "tag": "vmess-ws-tls",
+                "listen": "::",
+                "listen_port": 20457,
+                "users": [{"name": "default-user", "uuid": vmess_uuid}],
+                "transport": {"type": "ws", "path": "/vmess-ws"},
+                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+            },
+            # Trojan WS TLS (Cloudflare CDN / Anti-Block)
+            {
+                "type": "trojan",
+                "tag": "trojan-ws-tls",
+                "listen": "::",
+                "listen_port": 20460,
+                "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
+                "transport": {"type": "ws", "path": "/trojan-ws"},
+                "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+            },
             # Hysteria 2 Salamander Obfs
             {
                 "type": "hysteria2",
