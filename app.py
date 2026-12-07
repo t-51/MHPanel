@@ -23916,17 +23916,18 @@ def api_ikev2_cert_renew():
     srv_key = "/etc/ipsec.d/private/server-key.pem"
 
     try:
+        pki_cmd = "pki" if shutil.which("pki") else "ipsec pki"
         # Ensure CA exists
         if not os.path.exists(ca_cert) or not os.path.exists(ca_key):
             os.makedirs("/etc/ipsec.d/cacerts", exist_ok=True)
             os.makedirs("/etc/ipsec.d/private", exist_ok=True)
-            subprocess.run(f"ipsec pki --gen --type rsa --size 4096 --outform pem > {ca_key}", shell=True, check=True)
-            subprocess.run(f'ipsec pki --self --ca --lifetime 3650 --in {ca_key} --type rsa --dn "CN=MH Panel IKEv2 Root CA" --outform pem > {ca_cert}', shell=True, check=True)
+            subprocess.run(f"{pki_cmd} --gen --type rsa --size 4096 --outform pem > {ca_key}", shell=True, check=True)
+            subprocess.run(f'{pki_cmd} --self --ca --lifetime 3650 --in {ca_key} --type rsa --dn "CN=MH Panel IKEv2 Root CA" --outform pem > {ca_cert}', shell=True, check=True)
 
         os.makedirs("/etc/ipsec.d/certs", exist_ok=True)
         # Generate new server key and certificate
-        subprocess.run(f"ipsec pki --gen --type rsa --size 2048 --outform pem > {srv_key}", shell=True, check=True)
-        cmd_issue = f'ipsec pki --pub --in {srv_key} --type rsa | ipsec pki --issue --lifetime 3650 --cacert {ca_cert} --cakey {ca_key} --dn "CN={domain_or_ip}" --san "{domain_or_ip}" --flag serverAuth --flag ikeIntermediate --outform pem > {srv_cert}'
+        subprocess.run(f"{pki_cmd} --gen --type rsa --size 2048 --outform pem > {srv_key}", shell=True, check=True)
+        cmd_issue = f'{pki_cmd} --pub --in {srv_key} --type rsa | {pki_cmd} --issue --lifetime 3650 --cacert {ca_cert} --cakey {ca_key} --dn "CN={domain_or_ip}" --san "{domain_or_ip}" --flag serverAuth --flag ikeIntermediate --outform pem > {srv_cert}'
         subprocess.run(cmd_issue, shell=True, check=True)
         os.chmod(srv_key, 0o600)
 
@@ -23987,8 +23988,9 @@ def generate_user_p12(username, password=""):
     usr_p12 = f"/tmp/ikev2_p12/{username}.p12"
     
     try:
-        subprocess.run(f"ipsec pki --gen --type rsa --size 2048 --outform pem > {usr_key}", shell=True, check=True)
-        subprocess.run(f'ipsec pki --pub --in {usr_key} --type rsa | ipsec pki --issue --lifetime 3650 --cacert {ca_cert} --cakey {ca_key} --dn "CN={username}" --san "{username}" --flag clientAuth --outform pem > {usr_cert}', shell=True, check=True)
+        pki_cmd = "pki" if shutil.which("pki") else "ipsec pki"
+        subprocess.run(f"{pki_cmd} --gen --type rsa --size 2048 --outform pem > {usr_key}", shell=True, check=True)
+        subprocess.run(f'{pki_cmd} --pub --in {usr_key} --type rsa | {pki_cmd} --issue --lifetime 3650 --cacert {ca_cert} --cakey {ca_key} --dn "CN={username}" --san "{username}" --flag clientAuth --outform pem > {usr_cert}', shell=True, check=True)
         pwd_arg = f"-passout pass:{password}" if password else "-passout pass:"
         subprocess.run(f'openssl pkcs12 -export -inkey {usr_key} -in {usr_cert} -name "{username}" -certfile {ca_cert} -out {usr_p12} {pwd_arg}', shell=True, check=True)
         
