@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MH--Panel-v1.8.0-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="Версия MHPanel">
+  <img src="https://img.shields.io/badge/MH--Panel-v1.8.3-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="Версия MHPanel">
   <img src="https://img.shields.io/badge/Платформа-Ubuntu%2020%2B%20%7C%20Debian%2011%2B-orange.svg?style=for-the-badge&logo=linux&logoColor=white" alt="Платформа">
   <img src="https://img.shields.io/badge/Python-3.8%2B-blue.svg?style=for-the-badge&logo=python&logoColor=white" alt="Версия Python">
   <img src="https://img.shields.io/badge/Ядро-Sing--box%20%2B%20Kernel%20L2%2FL3-emerald.svg?style=for-the-badge" alt="Ядро">
@@ -52,6 +52,22 @@ sudo bash install.sh
 
 После завершения установки в терминале отобразятся URL веб-панели, порт, логин и пароль администратора, а также API-ключ.
 </details>
+
+---
+
+## 🆕 Что нового в v1.8.3 (Умная настройка Sing-box, аналитика операторов и блокировка Ирана)
+
+### 1. ⚡ Умная многорежимная автонастройка Sing-box (с живыми предупреждениями)
+- Интерактивное окно выбора режимов с динамическими подсказками и предупреждениями для каждой комбинации: **Стандартный анти-DPI** (`Reality`, `TUIC v5`, `Hysteria 2`, `ShadowTLS v3`, `Shadowsocks 2022`), **Cloudflare CDN / Clean IP** (`VLESS/VMess/Trojan-WS-TLS` для работы при блокировке IP сервера), **автоматический ECH и Fragment**, **блокировка иранских сайтов** и опциональные устаревшие протоколы.
+
+### 2. 📡 Аналитика клиентских IP по операторам и матрица доступности
+- Новая вкладка с переключателем **Вкл/Выкл** (`/api/singbox/operator-analytics`): определяет ASN/ISP каждого клиента с локальным кэшированием и отображает графические шкалы успешности и ошибок по каждому оператору (MCI, Irancell, Rightel, TCI, Cloudflare и др.).
+
+### 3. 🇮🇷 Графический контроль блокировки иранских сайтов и платформ в VPN
+- Визуальный переключатель (`/api/singbox/iran-block`) со статусом правил `.ir`, `geosite-ir.srs` и `geoip-ir.srs`.
+
+### 4. 🛠️ Исправления ядра Sing-box и подписок
+- Исправлена синхронизация пользователей с пустым `inbounds: []`, исправлен выбор `vless` TCP Reality в ссылке `[Fragment] VLESS-Reality`, удалены небезопасные обычные inbound по умолчанию при сохранении CDN WS-TLS.
 
 ---
 

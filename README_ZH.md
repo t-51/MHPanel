@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MH--Panel-v1.8.0-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="版本 MHPanel">
+  <img src="https://img.shields.io/badge/MH--Panel-v1.8.3-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="版本 MHPanel">
   <img src="https://img.shields.io/badge/平台-Ubuntu%20%7C%20Debian-orange.svg?style=for-the-badge&logo=linux&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/Python-3.8%2B-blue.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python Version">
   <img src="https://img.shields.io/badge/核心-Sing--box%20%2B%20Kernel%20L2%2FL3-emerald.svg?style=for-the-badge" alt="Core">
@@ -52,6 +52,22 @@ sudo bash install.sh
 
 安装完成后，终端将自动打印 Web 面板访问地址、端口、初始管理员账号密码及 API 密钥。
 </details>
+
+---
+
+## 🆕 v1.8.3 更新日志（智能多模式配置、运营商连接分析与图形化拦截）
+
+### 1. ⚡ Sing-box 智能多模式自动配置（实时风险提示）
+- 点击自动配置时弹出交互式选项窗口，支持按需勾选并实时显示组合建议与风险警告：**标准抗封锁套件**（`Reality`、`TUIC v5`、`Hysteria 2`、`ShadowTLS v3`、`Shadowsocks`）、**Cloudflare CDN 优选 IP 模式**（`VLESS/VMess/Trojan-WS-TLS`，服务器 IP 被封仍可用）、**自动 ECH 与分片 (Fragment)**、**VPN 伊朗网站拦截**及可选传统协议。
+
+### 2. 📡 客户端 IP 运营商分析与协议健康矩阵
+- 新增子标签页并支持**一键开关**（`/api/singbox/operator-analytics`）：自动识别客户端 IP 所属运营商（ASN/ISP 本地缓存），通过图形化进度条展示各协议在不同运营商下的**正常 / 不稳定 / 不可用**状态。
+
+### 3. 🇮🇷 图形化伊朗网站与平台拦截开关
+- 一键图形化切换开关（`/api/singbox/iran-block`），实时显示 `.ir`、`geosite-ir.srs` 与 `geoip-ir.srs` 规则状态。
+
+### 4. 🛠️ 核心与订阅修复
+- 修复 `inbounds: []` 用户未同步至核心配置的问题，修复 `[Fragment] VLESS-Reality` 节点选择逻辑，并默认移除不安全明文协议同时保留 CDN WS-TLS 通道。
 
 ---
 

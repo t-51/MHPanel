@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MH--Panel-v1.8.0-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="MHPanel Version">
+  <img src="https://img.shields.io/badge/MH--Panel-v1.8.3-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="MHPanel Version">
   <img src="https://img.shields.io/badge/النظام-Ubuntu%20%7C%20Debian-orange.svg?style=for-the-badge&logo=linux&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/بايثون-3.8%2B-blue.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python Version">
   <img src="https://img.shields.io/badge/النواة-Sing--box%20%2B%20Kernel%20L2%2FL3-emerald.svg?style=for-the-badge" alt="Core">
@@ -52,6 +52,27 @@ sudo bash install.sh
 
 عند اكتمال التثبيت، ستظهر على شاشتك بيانات الدخول، الرابط، المنفذ ومفتاح API.
 </details>
+
+---
+
+## 🆕 ما الجديد في الإصدار v1.8.3 (مكافحة الحجب الذكية، تحليل المشغلين وحظر المواقع المحلية)
+
+### 1. ⚡ الإعداد التلقائي الذكي متعدد الأوضاع لـ Sing-box (مع تحذيرات فورية)
+- يتيح للمسؤول اختيار الأوضاع المطلوبة عبر مربعات اختيار مع تحليل فوري للمخاطر والنتائج:
+  - **حزمة مكافحة الحجب القياسية:** `VLESS Reality` و`Trojan Reality` و`TUIC v5` و`Hysteria 2` و`ShadowTLS v3` و`Shadowsocks 2022/AEAD`.
+  - **وضع Cloudflare CDN / Clean IP:** بروتوكولات `VLESS-WS-TLS` و`VMess-WS-TLS` و`Trojan-WS-TLS` للعمل حتى عند حظر IP الخادم.
+  - **تفعيل ECH وFragment تلقائياً:** حقن إعدادات ECH وFragment في الاشتراكات وملفات `singbox.json` و`.bpf`.
+  - **حظر المواقع والمنصات المحلية عبر VPN:** حظر نطاقات `.ir` وقواعد `geosite-ir` و`geoip-ir`.
+  - **البروتوكولات التقليدية (اختياري):** معطلة افتراضياً مع تحذيرات أمنية واضحة.
+
+### 2. 📡 تحليلات مشغلي الاتصالات ومصفوفة صحة البروتوكولات
+- تبويب فرعي جديد مع مفتاح **تفعيل/تعطيل** (`/api/singbox/operator-analytics`) يحدد IP العميل والمشغل (ASN/ISP) مع أشرطة تقدم رسومية لنسبة النجاح/الأخطاء وتحديد البروتوكولات **السليمة** أو **غير المستقرة** أو **المعطلة** على كل مشغل.
+
+### 3. 🇮🇷 درع رسومي لحظر المواقع والمنصات الإيرانية عبر VPN
+- مفتاح تحكم رسومي فوري (`/api/singbox/iran-block`) يعرض حالة طبقات `.ir` و`geosite-ir.srs` و`geoip-ir.srs` ويحظر حركة المرور المحلية دون التأثير على مصافحة Reality.
+
+### 4. 🛠️ إصلاحات نواة Sing-box والاشتراكات
+- إصلاح مزامنة المستخدمين ذوي القائمة الفارغة `inbounds: []`، وإصلاح اختيار inbound في رابط `[Fragment] VLESS-Reality`، وإزالة البروتوكولات غير الآمنة افتراضياً مع الإبقاء على Reality وTUIC وHysteria2 وShadowTLS وShadowsocks وCDN WS-TLS.
 
 ---
 

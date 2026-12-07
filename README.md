@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MH--Panel-v1.8.0-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="MHPanel Version">
+  <img src="https://img.shields.io/badge/MH--Panel-v1.8.3-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="MHPanel Version">
   <img src="https://img.shields.io/badge/Platform-Ubuntu%2020%2B%20%7C%20Debian%2011%2B-orange.svg?style=for-the-badge&logo=linux&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/Python-3.8%2B-blue.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python Version">
   <img src="https://img.shields.io/badge/Core-Sing--box%20%2B%20Linux%20Kernel%20L2%2FL3-emerald.svg?style=for-the-badge" alt="Core">
@@ -52,6 +52,34 @@ sudo bash install.sh
 
 Upon completion, your terminal displays your unique Web GUI URL, administrator credentials, API key, and port information.
 </details>
+
+---
+
+## 🆕 What's New in v1.8.3 (Anti-Censorship, Operator Analytics & Security Hardening)
+
+### 1. ⚡ Smart Multi-Mode Sing-box Auto-Setup (with Live Warnings & Guidance)
+- Clicking **Auto-Setup Protocols** opens an interactive multi-mode modal instead of blindly creating all protocols:
+  - **Standard Anti-Filtering Suite:** `VLESS Reality` (Vision TCP, gRPC, HTTPUpgrade, WS), `Trojan Reality`, `TUIC v5`, `Hysteria 2` (Salamander & Standard), `ShadowTLS v3`, and `Shadowsocks` (2022 + AEAD).
+  - **Cloudflare CDN / Clean IP Mode:** `VLESS-WS-TLS`, `VMess-WS-TLS`, and `Trojan-WS-TLS` designed to bypass direct server IP blocks via Cloudflare Clean IPs.
+  - **Auto ECH & Fragment (MCI / MTN / RTL):** Injects operator-tuned TLS Fragment and inline ECH into `/sub/<token>/b64`, `singbox.json`, and `.bpf` profiles.
+  - **Iran Websites & Platforms Block:** Blocks `.ir`, `geosite-ir`, and `geoip-ir` traffic over VPN.
+  - **Legacy / Plain Protocols (Optional):** Disabled by default with explicit security warnings (`VMess TCP`, `Mixed 2080`, plain TLS, `NaiveProxy`).
+- **Live Combination Analyzer:** Real-time warnings and guidance update dynamically as checkboxes are toggled (e.g., warning when direct protocols are enabled without CDN fallback, or security alerts for legacy protocols).
+
+### 2. 📡 Client IP Operator Analytics & Per-Operator Health Matrix
+- New **Operator Analytics & Connections** sub-tab (`GET /api/singbox/operator-analytics`) with **Enable/Disable Toggle** (`GET/POST /api/singbox/operator-analytics/settings`):
+  - Parses live connections (`127.0.0.1:9095/connections`) and `/var/log/sing-box.log` (successful authentications & handshake errors).
+  - Resolves client IPs via cached ASN/ISP lookup (`/etc/sing-box/isp_cache.json`) into Iranian & global operators: **MCI (`AS197207`)**, **MTN Irancell (`AS44244`)**, **Rightel (`AS57218`)**, **TCI (`AS58224`)**, **Shatel**, **Asiatech**, **HiWeb**, **ParsOnline**, **MobinNet**, and **Cloudflare/CDN**.
+  - **Graphical Health Progress Bars:** Shows overall and per-operator success/error rates and categorizes every inbound as **Working**, **Unstable**, **Failing** (with last error), or **No Traffic**.
+
+### 3. 🇮🇷 Graphical Iran Websites & Platforms Blocking Guard
+- One-click graphical toggle (`GET/POST /api/singbox/iran-block`) inside the Sing-box panel to enable or disable blocking of Iranian websites, banking/payment portals, `.ir` domains, and domestic platforms over VPN.
+- Displays live status of `.ir` domain rules, `geosite-ir.srs`, and `geoip-ir.srs` (automatically placed before `auth_user` rules so no user bypasses them, without affecting Reality handshakes).
+
+### 4. 🛠️ Sing-box Core & Subscription Fixes
+- Fixed `sync_singbox_users_to_config()` so users with empty `inbounds: []` are synced to all active inbounds, and auto-populated inbound tags on user creation / bulk-add.
+- Fixed `[Fragment] VLESS-Reality` subscription link generation to always select a `vless` TCP Reality inbound instead of `trojan-reality-in`.
+- Hardened default inbound suite by removing exposed plain/non-Reality protocols while keeping Reality, TUIC, Hysteria2, ShadowTLS, Shadowsocks, and Cloudflare CDN WS-TLS.
 
 ---
 

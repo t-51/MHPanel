@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MH--Panel-v1.8.0-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="MHPanel Version">
+  <img src="https://img.shields.io/badge/MH--Panel-v1.8.3-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="MHPanel Version">
   <img src="https://img.shields.io/badge/Plattform-Ubuntu%20%7C%20Debian-orange.svg?style=for-the-badge&logo=linux&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/Python-3.8%2B-blue.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python Version">
   <img src="https://img.shields.io/badge/Core-Sing--box%20%2B%20Kernel%20L2%2FL3-emerald.svg?style=for-the-badge" alt="Core">
@@ -52,6 +52,22 @@ sudo bash install.sh
 
 Nach Abschluss der Installation werden die URL des Web-Panels, die Zugangsdaten, der Port und der API-Schlüssel im Terminal ausgegeben.
 </details>
+
+---
+
+## 🆕 Neu in v1.8.3 (Intelligentes Multi-Mode-Setup, ISP-Analyse & Grafik-Schutz)
+
+### 1. ⚡ Intelligentes Multi-Mode Sing-box Auto-Setup (mit Live-Warnungen)
+- Interaktives Auswahl-Modal für `VLESS/Trojan Reality`, `TUIC v5`, `Hysteria 2`, `ShadowTLS v3`, `Shadowsocks 2022`, **Cloudflare CDN WS-TLS** (`VLESS/VMess/Trojan-WS`), automatisches **ECH & Fragment**, **Iran-Domain/IP-Sperre** und optionale Legacy-Protokolle (mit Sicherheitswarnung und Echtzeit-Kombinationsanalyse).
+
+### 2. 📡 Client-IP-Betreiberanalyse & Gesundheitsmatrix
+- Neuer Untertab mit **Ein/Aus-Schalter** (`/api/singbox/operator-analytics`): Ordnet Client-IPs per ASN/ISP-Cache den jeweiligen Anbietern zu und zeigt über grafische Fortschrittsbalken, welche Inbounds je Anbieter **funktionieren**, **instabil** sind oder **fehlgeschlagen** sind.
+
+### 3. 🇮🇷 Grafischer Iran-Website- & Plattform-Blocker
+- Ein-Klick-Umschalter (`/api/sing-box` `iran-block`) für `.ir`, `geosite-ir.srs` und `geoip-ir.srs` inkl. grafischer Statusanzeige.
+
+### 4. 🛠️ Core- & Abo-Korrekturen
+- Fix für Benutzer mit leerer `inbounds: []`-Liste in `sync_singbox_users_to_config()`, Korrektur der `[Fragment] VLESS-Reality`-Inbound-Auswahl sowie Bereinigung unsicherer Standard-Inbounds bei Erhalt von CDN WS-TLS.
 
 ---
 

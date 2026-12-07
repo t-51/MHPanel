@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MH--Panel-v1.8.0-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="Versione MHPanel">
+  <img src="https://img.shields.io/badge/MH--Panel-v1.8.3-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="Versione MHPanel">
   <img src="https://img.shields.io/badge/Piattaforma-Ubuntu%20%7C%20Debian-orange.svg?style=for-the-badge&logo=linux&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/Python-3.8%2B-blue.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python Version">
   <img src="https://img.shields.io/badge/Core-Sing--box%20%2B%20Kernel%20L2%2FL3-emerald.svg?style=for-the-badge" alt="Core">
@@ -52,6 +52,22 @@ sudo bash install.sh
 
 Al termine, il terminale mostrerà l'URL del pannello Web, le credenziali di accesso, la porta e la chiave API.
 </details>
+
+---
+
+## 🆕 Novità nella v1.8.3 (Auto-Setup Multimodale, Analisi Operatori e Protezione Grafica)
+
+### 1. ⚡ Configurazione Automatica Intelligente Multimodale Sing-box
+- Finestra interattiva con avvisi dinamici in tempo reale per selezionare: **Suite Anti-DPI** (`Reality`, `TUIC v5`, `Hysteria 2`, `ShadowTLS v3`, `Shadowsocks`), **Cloudflare CDN / Clean IP** (`VLESS/VMess/Trojan-WS-TLS`), **ECH + Fragment**, **Blocco siti locali (.ir)** e **Protocolli legacy opzionali**.
+
+### 2. 📡 Analisi Connessioni Client per Operatore (ISP/ASN)
+- Nuova sotto-scheda con interruttore **Attiva/Disattiva** (`/api/singbox/operator-analytics`), cache ASN/ISP e barre grafiche di stato per vedere subito quali protocolli funzionano o falliscono su ciascun operatore.
+
+### 3. 🇮🇷 Gestione Grafica Blocco Siti e Piattaforme Iraniane su VPN
+- Interruttore grafico (`/api/singbox/iran-block`) con stato live di `.ir`, `geosite-ir.srs` e `geoip-ir.srs`.
+
+### 4. 🛠️ Correzioni Core e Abbonamenti
+- Risolta la sincronizzazione per utenti con `inbounds: []`, corretta la selezione inbound in `[Fragment] VLESS-Reality` e rimozione dei protocolli non sicuri mantenendo i canali CDN WS-TLS.
 
 ---
 

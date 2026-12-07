@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MH--Panel-v1.8.0-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="MHPanel Version">
+  <img src="https://img.shields.io/badge/MH--Panel-v1.8.3-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="MHPanel Version">
   <img src="https://img.shields.io/badge/سیستم%20عامل-Ubuntu%2020%2B%20%7C%20Debian%2011%2B-orange.svg?style=for-the-badge&logo=linux&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/پایتون-3.8%2B-blue.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python Version">
   <img src="https://img.shields.io/badge/هسته-Sing--box%20%2B%20Kernel%20L2%2FL3-emerald.svg?style=for-the-badge" alt="Core">
@@ -52,6 +52,34 @@ sudo bash install.sh
 
 پس از اتمام فرآیند راه‌اندازی، آدرس وب پنل، پورت اختصاصی، نام کاربری، رمز عبور ادمین و کلید API در خروجی ترمینال برای شما چاپ خواهد شد.
 </details>
+
+---
+
+## 🆕 تازه‌های نسخه v1.8.3 (مدیریت هوشمند ضد فیلترینگ، تحلیل اپراتورها و مسدودسازی گرافیکی ایران)
+
+### ۱. ⚡ راه‌اندازی هوشمند و انتخابی اینباندهای Sing-box (همراه با راهنما و هشدارهای زنده)
+- با کلیک روی دکمه **راه‌اندازی خودکار تمام پروتکل‌ها**، پنجره انتخاب چندحالته باز می‌شود:
+  - **کانفیگ‌های ضد فیلترینگ استاندارد:** `VLESS Reality` (TCP Vision / gRPC / HTTPUpgrade / WS)، `Trojan Reality`، `TUIC v5`، `Hysteria 2`، `ShadowTLS v3` و `Shadowsocks` (2022 + AEAD).
+  - **کانفیگ‌های IP تمیز / Cloudflare CDN:** شامل `VLESS-WS-TLS`، `VMess-WS-TLS` و `Trojan-WS-TLS` برای عبور از فیلترینگ حتی در زمان مسدود بودن IP سرور.
+  - **فعال‌سازی خودکار ECH و Fragment:** تزریق خودکار تنظیمات ۳ اپراتور (`MCI / MTN / RTL`) در لینک‌های `/b64` و فایل‌های `singbox.json` و `.bpf`.
+  - **مسدودسازی سایت‌ها و پلتفرم‌های ایرانی روی VPN:** مسدودسازی `.ir`، `geosite-ir` و `geoip-ir`.
+  - **کانفیگ‌های عادی و قدیمی (اختیاری):** به‌صورت پیش‌فرض غیرفعال همراه با هشدار امنیتی.
+- **تحلیل‌گر زنده ترکیب‌ها:** با تغییر هر تیک، پنل به‌صورت لحظه‌ای پیامدها، مزایا و هشدارهای امنیتی یا مسدودی IP مربوط به آن ترکیب را نمایش می‌دهد.
+
+### ۲. 📡 تحلیل اتصالات کلاینت‌ها بر اساس اپراتور و ماتریس سلامت کانفیگ‌ها
+- زیرتب جدید **📡 تحلیل اپراتورها و اتصالات** همراه با کلید **فعال/غیرفعال‌سازی** (`GET/POST /api/singbox/operator-analytics/settings`):
+  - استخراج IP کلاینت‌ها از اتصالات زنده (`9095/connections`) و لاگ `/var/log/sing-box.log` (هم اتصالات موفق و هم خطاهای هندشیک).
+  - تشخیص دقیق اپراتور از روی ASN/ISP با کش محلی (`/etc/sing-box/isp_cache.json`): **همراه اول**، **ایرانسل**، **رایتل**، **مخابرات**، **شاتل**، **آسیاتک**، **های‌وب**، **پارس‌آنلاین**، **مبین‌نت** و **Cloudflare/CDN**.
+  - **نوار پیشرفت گرافیکی سلامت:** نمایش درصد موفقیت و خطا روی هر اپراتور و تفکیک کانفیگ‌های **سالم**، **ناپایدار**، **کار نمی‌کند** (با آخرین خطا) و **بدون ترافیک**.
+
+### ۳. 🇮🇷 محافظ گرافیکی مسدودسازی سایت‌ها و پلتفرم‌های ایرانی در VPN
+- کلید گرافیکی فعال/غیرفعال‌سازی لحظه‌ای (`GET/POST /api/singbox/iran-block`) با نمایش وضعیت `.ir`، `geosite-ir.srs` و `geoip-ir.srs`.
+- قرارگیری قوانین بلاک پیش از قوانین `auth_user` تا هیچ کاربری نتواند دور بزند (بدون تداخل با هندشیک Reality).
+
+### ۴. 🛠️ رفع باگ‌های هسته Sing-box و سابسکریپشن
+- رفع مشکل همگام‌سازی کاربران با `inbounds: []` در `sync_singbox_users_to_config()` و پر شدن خودکار اینباندها هنگام ساخت تکی/انبوه کاربر.
+- اصلاح انتخاب اینباند در لینک `[Fragment] VLESS-Reality` (انتخاب `vless` TCP Reality به جای `trojan-reality-in`).
+- حذف پروتکل‌های عادی ناامن از پیش‌فرض‌ها و نگهداری کامل Reality، TUIC، Hysteria2، ShadowTLS، Shadowsocks و کانال پشتیبان CDN WS-TLS.
 
 ---
 

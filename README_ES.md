@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MH--Panel-v1.8.0-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="Versión MHPanel">
+  <img src="https://img.shields.io/badge/MH--Panel-v1.8.3-6366f1.svg?style=for-the-badge&logo=shield&logoColor=white" alt="Versión MHPanel">
   <img src="https://img.shields.io/badge/Plataforma-Ubuntu%20%7C%20Debian-orange.svg?style=for-the-badge&logo=linux&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/Python-3.8%2B-blue.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python Version">
   <img src="https://img.shields.io/badge/Núcleo-Sing--box%20%2B%20Kernel%20L2%2FL3-emerald.svg?style=for-the-badge" alt="Core">
@@ -52,6 +52,22 @@ sudo bash install.sh
 
 Al finalizar, su terminal mostrará la URL de acceso web, credenciales de administrador, puerto y clave API.
 </details>
+
+---
+
+## 🆕 Novedades en v1.8.3 (Configuración Multimodo, Análisis por Operador y Bloqueo Gráfico)
+
+### 1. ⚡ Configuración Automática Inteligente Multimodo de Sing-box
+- Modal interactivo con casillas de verificación y advertencias dinámicas en tiempo real para: **Anti-DPI estándar** (`Reality`, `TUIC v5`, `Hysteria 2`, `ShadowTLS v3`, `Shadowsocks`), **Cloudflare CDN / Clean IP** (`VLESS/VMess/Trojan-WS-TLS`), **ECH + Fragment automático**, **Bloqueo de sitios locales (.ir)** y **Protocolos heredados opcionales**.
+
+### 2. 📡 Análisis de Conexiones por Operador (ISP/ASN)
+- Nueva subpestaña con interruptor de **activar/desactivar** (`/api/singbox/operator-analytics`), caché local de ASN/ISP y barras gráficas de salud para identificar qué configuraciones fallan o funcionan en cada operador.
+
+### 3. 🇮🇷 Control Gráfico de Bloqueo de Sitios y Plataformas de Irán
+- Interruptor visual (`/api/singbox/iran-block`) con estado en vivo de reglas `.ir`, `geosite-ir.srs` y `geoip-ir.srs`.
+
+### 4. 🛠️ Correcciones en Núcleo y Suscripciones
+- Sincronización corregida para usuarios con `inbounds: []`, corrección de selección Reality en `[Fragment] VLESS-Reality` y endurecimiento de inbounds por defecto manteniendo CDN WS-TLS.
 
 ---
 
