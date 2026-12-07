@@ -23965,9 +23965,86 @@ SlowDNS Pubkey: ${slowdnsKey}`;
             .replace(/"/g, "&quot;");
     }
 
+    async function loadSingboxIranBlockStatus() {
+        const toggle = document.getElementById("sb-iran-block-toggle");
+        const badge = document.getElementById("sb-iran-block-status-badge");
+        const layers = document.getElementById("sb-iran-block-layers");
+        try {
+            const res = await fetch("/api/singbox/iran-block");
+            const data = await res.json();
+            if (!res.ok || !data.success) return;
+            const en = !!data.enabled;
+            if (toggle) toggle.checked = en;
+            if (badge) {
+                badge.textContent = en ? "محافظت فعال" : "غیرفعال";
+                badge.style.background = en ? "rgba(16,185,129,0.16)" : "rgba(239,68,68,0.15)";
+                badge.style.color = en ? "#10b981" : "#ef4444";
+            }
+            if (layers) {
+                const mkPill = (label, ok) => `<span style="padding:2px 8px; border-radius:6px; font-size:11px; font-weight:600; background:${ok ? 'rgba(16,185,129,0.14)' : 'rgba(148,163,184,0.14)'}; color:${ok ? '#10b981' : 'var(--text-muted)'}; border:1px solid ${ok ? 'rgba(16,185,129,0.3)' : 'var(--border-subtle)'};">${ok ? '✓' : '○'} ${label}</span>`;
+                const gsKb = data.geosite_size ? ` (${Math.round(data.geosite_size / 1024)} KB)` : "";
+                const giKb = data.geoip_size ? ` (${Math.round(data.geoip_size / 1024)} KB)` : "";
+                layers.innerHTML = [
+                    mkPill("دامنه‌های .ir", data.has_ir_suffix),
+                    mkPill("geosite-ir" + gsKb, data.has_geosite),
+                    mkPill("geoip-ir" + giKb, data.has_geoip)
+                ].join("");
+            }
+        } catch (_) {}
+    }
+
+    async function toggleSingboxIranBlock(enabled) {
+        const toggle = document.getElementById("sb-iran-block-toggle");
+        toggleLoading(true, enabled ? "در حال فعال‌سازی مسدودسازی سایت‌ها و پلتفرم‌های ایرانی..." : "در حال غیرفعال‌سازی مسدودسازی ایران...");
+        try {
+            const res = await fetch("/api/singbox/iran-block", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ enabled: !!enabled })
+            });
+            const data = await res.json();
+            toggleLoading(false);
+            if (res.ok && data.success) {
+                showToast(data.message, "success");
+            } else {
+                if (toggle) toggle.checked = !enabled;
+                showToast(`خطا: ${data.error || "عملیات ناموفق"}`, "error");
+            }
+            loadSingboxIranBlockStatus();
+        } catch (e) {
+            toggleLoading(false);
+            if (toggle) toggle.checked = !enabled;
+            showToast("خطای شبکه در تغییر وضعیت بلاک ایران", "error");
+        }
+    }
+
+    async function toggleSingboxOperatorAnalytics(enabled) {
+        try {
+            const res = await fetch("/api/singbox/operator-analytics/settings", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ enabled: !!enabled })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+                showToast(data.message, "success");
+                loadSingboxOperatorAnalytics();
+            } else {
+                showToast(`خطا: ${data.error || "عملیات ناموفق"}`, "error");
+            }
+        } catch (_) {
+            showToast("خطای شبکه در ذخیره تنظیمات تحلیل اپراتورها", "error");
+        }
+    }
+
     async function loadSingboxOperatorAnalytics() {
+        loadSingboxIranBlockStatus();
         const cardsEl = document.getElementById("sb-op-analytics-cards");
         const tbody = document.getElementById("sb-op-analytics-recent-body");
+        const toggleEl = document.getElementById("sb-op-analytics-toggle");
+        const statusBadge = document.getElementById("sb-op-analytics-status-badge");
+        const overallEl = document.getElementById("sb-op-overall-summary");
+
         if (cardsEl) {
             cardsEl.innerHTML = '<div style="padding: 18px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-subtle); border-radius: 10px;">در حال بررسی لاگ‌ها و تشخیص اپراتور IPها...</div>';
         }
@@ -23978,13 +24055,48 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                 if (cardsEl) cardsEl.innerHTML = `<div style="color:#ef4444; padding:12px;">خطا: ${_escHtmlSb(data.error || "خطا در دریافت تحلیل")}</div>`;
                 return;
             }
+
+            const isEnabled = data.enabled !== false;
+            if (toggleEl) toggleEl.checked = isEnabled;
+            if (statusBadge) {
+                statusBadge.textContent = isEnabled ? "فعال" : "غیرفعال";
+                statusBadge.style.background = isEnabled ? "rgba(16,185,129,0.16)" : "rgba(239,68,68,0.15)";
+                statusBadge.style.color = isEnabled ? "#10b981" : "#ef4444";
+            }
+
+            if (!isEnabled) {
+                if (overallEl) overallEl.innerHTML = '<span style="color:#ef4444; font-weight:600;">پایش اپراتورها توسط مدیر سیستم غیرفعال شده است. برای مشاهده آمار، کلید بالا را فعال کنید.</span>';
+                if (cardsEl) cardsEl.innerHTML = '<div style="padding: 18px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-subtle); border-radius: 10px;">بخش تحلیل اپراتورها غیرفعال است.</div>';
+                if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="padding: 16px; text-align: center; color: var(--text-muted);">غیرفعال</td></tr>';
+                return;
+            }
+
             const ops = data.operators || [];
+            const totConns = ops.reduce((a, x) => a + (x.total_conns || 0), 0);
+            const totSucc = ops.reduce((a, x) => a + (x.success_conns || 0), 0);
+            const totErr = ops.reduce((a, x) => a + (x.error_conns || 0), 0);
+            const totPct = totConns > 0 ? Math.round((totSucc / totConns) * 100) : 0;
+            if (overallEl) {
+                overallEl.innerHTML = `
+                    <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:6px;">
+                        <span>اپراتورهای فعال: <b>${ops.length}</b></span>
+                        <span>کل اتصالات: <b>${totConns}</b></span>
+                        <span style="color:#10b981;">نرخ سلامت کل: <b>${totPct}%</b></span>
+                    </div>
+                    <div style="height:7px; width:100%; border-radius:999px; background:rgba(239,68,68,0.25); overflow:hidden;">
+                        <div style="height:100%; width:${totPct}%; background:linear-gradient(90deg, #10b981, #34d399); border-radius:999px;"></div>
+                    </div>
+                `;
+            }
+
             if (!ops.length) {
                 if (cardsEl) {
                     cardsEl.innerHTML = '<div style="padding: 18px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-subtle); border-radius: 10px;">هنوز اتصالی در لاگ‌های اخیر ثبت نشده است.</div>';
                 }
             } else if (cardsEl) {
                 cardsEl.innerHTML = ops.map(op => {
+                    const succPct = op.total_conns > 0 ? Math.round((op.success_conns / op.total_conns) * 100) : 0;
+                    const errPct = op.total_conns > 0 ? (100 - succPct) : 0;
                     const workBadges = (op.working_inbounds || []).map(x => `<span style="display:inline-block; margin:2px; padding:2px 7px; border-radius:6px; font-size:11px; background:rgba(16,185,129,0.14); color:#10b981; border:1px solid rgba(16,185,129,0.3);">✓ ${_escHtmlSb(x.tag)} (${x.success})</span>`).join("");
                     const unstBadges = (op.unstable_inbounds || []).map(x => `<span style="display:inline-block; margin:2px; padding:2px 7px; border-radius:6px; font-size:11px; background:rgba(245,158,11,0.14); color:#f59e0b; border:1px solid rgba(245,158,11,0.3);">⚠ ${_escHtmlSb(x.tag)} (${x.success}/${x.error})</span>`).join("");
                     const failBadges = (op.failing_inbounds || []).map(x => `<span title="${_escHtmlSb(x.last_error || '')}" style="display:inline-block; margin:2px; padding:2px 7px; border-radius:6px; font-size:11px; background:rgba(239,68,68,0.14); color:#ef4444; border:1px solid rgba(239,68,68,0.3);">✕ ${_escHtmlSb(x.tag)} (خطا: ${x.error})</span>`).join("");
@@ -23996,10 +24108,11 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                                 <div style="font-weight:800; font-size:14px; color:var(--text-main);">${_escHtmlSb(op.operator)}</div>
                                 <span style="font-size:11px; padding:2px 8px; border-radius:999px; background:rgba(99,102,241,0.15); color:#818cf8; font-weight:700;">${op.unique_ips} IP</span>
                             </div>
-                            <div style="display:flex; gap:12px; font-size:11.5px; margin-bottom:10px; color:var(--text-muted);">
-                                <span>کل: <b>${op.total_conns}</b></span>
-                                <span style="color:#10b981;">موفق: <b>${op.success_conns}</b></span>
-                                <span style="color:#ef4444;">خطا: <b>${op.error_conns}</b></span>
+                            <div style="display:flex; justify-content:space-between; font-size:11.5px; margin-bottom:5px; color:var(--text-muted);">
+                                <span>کل: <b>${op.total_conns}</b> | <span style="color:#10b981;">موفق: <b>${op.success_conns}</b> (${succPct}%)</span> | <span style="color:#ef4444;">خطا: <b>${op.error_conns}</b> (${errPct}%)</span></span>
+                            </div>
+                            <div style="height:6px; width:100%; border-radius:999px; background:rgba(239,68,68,0.28); overflow:hidden; margin-bottom:10px;">
+                                <div style="height:100%; width:${succPct}%; background:linear-gradient(90deg, #10b981, #34d399); border-radius:999px;"></div>
                             </div>
                             ${workBadges ? `<div style="margin-bottom:4px;"><span style="font-size:11px; color:#10b981; font-weight:700;">سالم:</span> ${workBadges}</div>` : ""}
                             ${unstBadges ? `<div style="margin-bottom:4px;"><span style="font-size:11px; color:#f59e0b; font-weight:700;">ناپایدار:</span> ${unstBadges}</div>` : ""}

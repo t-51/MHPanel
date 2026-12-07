@@ -1189,16 +1189,60 @@
                 <div>
                     <h3 style="margin: 0; font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; color: var(--text-main);">
                         <i data-lucide="activity" style="color: #f43f5e; width: 18px; height: 18px;"></i>
-                        <span>تحلیل اتصالات کلاینت‌ها بر اساس اپراتور (MCI / MTN / Rightel / TCI)</span>
+                        <span>تحلیل اتصالات کلاینت‌ها بر اساس اپراتور و محافظت دسترسی ایران</span>
                     </h3>
                     <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                        بررسی IP کلاینت‌ها، تشخیص اپراتور و مشخص کردن اینکه کدام کانفیگ‌ها روی هر اپراتور سالم هستند یا کار نمی‌کنند.
+                        بررسی IP کلاینت‌ها، تشخیص اپراتور (MCI / MTN / Rightel / TCI)، سلامت کانفیگ‌ها و مدیریت مسدودسازی سایت‌ها و پلتفرم‌های ایرانی روی VPN.
                     </div>
                 </div>
                 <button class="btn btn-primary btn-sm" type="button" onclick="loadSingboxOperatorAnalytics()" style="display: flex; align-items: center; gap: 6px;">
                     <i data-lucide="refresh-cw" style="width: 14px; height: 14px;"></i>
-                    <span>بروزرسانی تحلیل اپراتورها</span>
+                    <span>بروزرسانی لحظه‌ای</span>
                 </button>
+            </div>
+
+            <!-- Graphical Control & Guard Row -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-bottom: 18px;">
+                <!-- Card 1: Operator Analytics Toggle + Overall Summary -->
+                <div style="border: 1px solid rgba(99,102,241,0.3); border-radius: 12px; padding: 15px; background: rgba(99,102,241,0.06);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 18px;">📡</span>
+                            <div>
+                                <div style="font-weight: 800; font-size: 13.5px; color: var(--text-main);">پایش و تحلیل اپراتورها</div>
+                                <div style="font-size: 11px; color: var(--text-muted);">تشخیص خودکار ISP/ASN از روی IP کلاینت</div>
+                            </div>
+                        </div>
+                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                            <span id="sb-op-analytics-status-badge" style="font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; background: rgba(16,185,129,0.15); color: #10b981;">فعال</span>
+                            <input type="checkbox" id="sb-op-analytics-toggle" checked onchange="toggleSingboxOperatorAnalytics(this.checked)" style="width: 18px; height: 18px; cursor: pointer;">
+                        </label>
+                    </div>
+                    <div id="sb-op-overall-summary" style="font-size: 12px; color: var(--text-muted);">
+                        در حال دریافت آمار کلی...
+                    </div>
+                </div>
+
+                <!-- Card 2: Iran Sites & Platforms Block Guard -->
+                <div style="border: 1px solid rgba(245,158,11,0.35); border-radius: 12px; padding: 15px; background: rgba(245,158,11,0.06);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 18px;">🇮🇷</span>
+                            <div>
+                                <div style="font-weight: 800; font-size: 13.5px; color: var(--text-main);">مسدودسازی سایت‌ها و پلتفرم‌های ایرانی در VPN</div>
+                                <div style="font-size: 11px; color: var(--text-muted);">جلوگیری از باز شدن سایت‌های داخلی با IP سرور خارج</div>
+                            </div>
+                        </div>
+                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                            <span id="sb-iran-block-status-badge" style="font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; background: rgba(148,163,184,0.2); color: var(--text-muted);">در حال بررسی...</span>
+                            <input type="checkbox" id="sb-iran-block-toggle" onchange="toggleSingboxIranBlock(this.checked)" style="width: 18px; height: 18px; cursor: pointer;">
+                        </label>
+                    </div>
+                    <div id="sb-iran-block-layers" style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;"></div>
+                    <div style="font-size: 11px; color: var(--text-muted); line-height: 1.5;">
+                        پلتفرم‌های تحت پوشش: <span style="color: var(--text-main); font-weight: 600;">بانک‌ها و درگاه پرداخت، سایت‌های دولتی (.ir)، فروشگاه‌ها (دیجی‌کالا/دیوار/اسنپ)، پیام‌رسان‌ها و سرویس‌های ابری ایران</span>
+                    </div>
+                </div>
             </div>
 
             <div id="sb-op-analytics-cards" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; margin-bottom: 20px;">

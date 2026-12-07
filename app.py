@@ -33560,11 +33560,154 @@ def batch_lookup_ip_isp(ip_list):
         res[ip] = {"operator": op_name, "country": cc, "isp": isp}
     return res
 
+_OP_ANALYTICS_SETTINGS_FILE = "/etc/sing-box/operator_analytics_settings.json"
+
+def get_operator_analytics_settings():
+    default_s = {"enabled": True}
+    if os.path.exists(_OP_ANALYTICS_SETTINGS_FILE):
+        try:
+            with open(_OP_ANALYTICS_SETTINGS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                default_s.update(data)
+        except Exception:
+            pass
+    return default_s
+
+def save_operator_analytics_settings(data):
+    os.makedirs(os.path.dirname(_OP_ANALYTICS_SETTINGS_FILE), exist_ok=True)
+    with open(_OP_ANALYTICS_SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+
+@app.route("/api/singbox/operator-analytics/settings", methods=["GET", "POST"])
+def api_singbox_operator_analytics_settings():
+    if not check_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    if request.method == "GET":
+        return jsonify({"success": True, **get_operator_analytics_settings()})
+    req = request.get_json(silent=True) or {}
+    s = get_operator_analytics_settings()
+    if "enabled" in req:
+        s["enabled"] = bool(req.get("enabled"))
+    save_operator_analytics_settings(s)
+    return jsonify({"success": True, **s, "message": "تحلیل اپراتورها فعال شد." if s["enabled"] else "تحلیل اپراتورها غیرفعال شد."})
+
+@app.route("/api/singbox/iran-block", methods=["GET", "POST"])
+def api_singbox_iran_block():
+    if not check_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    try:
+        if not os.path.exists(SINGBOX_CONFIG_FILE):
+            return jsonify({"success": False, "error": "فایل کانفیگ sing-box یافت نشد."}), 404
+
+        with open(SINGBOX_CONFIG_FILE, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+
+        route = cfg.setdefault("route", {})
+        rules = route.get("rules", [])
+        rule_sets = route.get("rule_set", [])
+
+        if request.method == "GET":
+            has_ir_suffix = any(isinstance(r, dict) and r.get("domain_suffix") == [".ir"] and r.get("outbound") == "block" for r in rules)
+            has_rs_rule = any(isinstance(r, dict) and isinstance(r.get("rule_set"), list) and ("geosite-ir" in r.get("rule_set") or "geoip-ir" in r.get("rule_set")) and r.get("outbound") == "block" for r in rules)
+            rs_tags = {rs.get("tag") for rs in rule_sets if isinstance(rs, dict)}
+            gs_path = "/etc/sing-box/rules/geosite-ir.srs"
+            gi_path = "/etc/sing-box/rules/geoip-ir.srs"
+            return jsonify({
+                "success": True,
+                "enabled": bool(has_ir_suffix or has_rs_rule),
+                "has_ir_suffix": has_ir_suffix,
+                "has_geosite": ("geosite-ir" in rs_tags) and has_rs_rule,
+                "has_geoip": ("geoip-ir" in rs_tags) and has_rs_rule,
+                "geosite_size": os.path.getsize(gs_path) if os.path.exists(gs_path) else 0,
+                "geoip_size": os.path.getsize(gi_path) if os.path.exists(gi_path) else 0,
+            })
+
+        req = request.get_json(silent=True) or {}
+        enable = bool(req.get("enabled", True))
+
+        # Clean existing IR block rules/rule_sets first
+        rules = [
+            r for r in rules
+            if not (isinstance(r, dict) and (r.get("domain_suffix") == [".ir"] or r.get("rule_set") == ["geosite-ir", "geoip-ir"]))
+        ]
+        rule_sets = [
+            rs for rs in rule_sets
+            if not (isinstance(rs, dict) and rs.get("tag") in ("geosite-ir", "geoip-ir"))
+        ]
+
+        if enable:
+            os.makedirs("/etc/sing-box/rules", exist_ok=True)
+            gs_path = "/etc/sing-box/rules/geosite-ir.srs"
+            gi_path = "/etc/sing-box/rules/geoip-ir.srs"
+            if not os.path.exists(gs_path):
+                try:
+                    urllib.request.urlretrieve("https://raw.githubusercontent.com/chocolate4u/Iran-sing-box-rules/rule-set/geosite-ir.srs", gs_path)
+                except Exception:
+                    pass
+            if not os.path.exists(gi_path):
+                try:
+                    urllib.request.urlretrieve("https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs", gi_path)
+                except Exception:
+                    pass
+
+            rule_sets.extend([
+                (
+                    {"tag": "geosite-ir", "type": "local", "format": "binary", "path": gs_path}
+                    if os.path.exists(gs_path)
+                    else {"tag": "geosite-ir", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/chocolate4u/Iran-sing-box-rules/rule-set/geosite-ir.srs", "download_detour": "direct"}
+                ),
+                (
+                    {"tag": "geoip-ir", "type": "local", "format": "binary", "path": gi_path}
+                    if os.path.exists(gi_path)
+                    else {"tag": "geoip-ir", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs", "download_detour": "direct"}
+                ),
+            ])
+            # Insert right after sniff rule so auth_user rules cannot bypass it
+            sniff_idx = next((idx + 1 for idx, r in enumerate(rules) if isinstance(r, dict) and r.get("action") == "sniff"), 0)
+            rules[sniff_idx:sniff_idx] = [
+                {"domain_suffix": [".ir"], "outbound": "block"},
+                {"rule_set": ["geosite-ir", "geoip-ir"], "outbound": "block"},
+            ]
+
+        if rule_sets:
+            route["rule_set"] = rule_sets
+        else:
+            route.pop("rule_set", None)
+        route["rules"] = rules
+
+        ok, err = validate_singbox_config(cfg)
+        if not ok:
+            return jsonify({"success": False, "error": f"خطا در اعتبارسنجی کانفیگ: {err}"}), 400
+
+        with open(SINGBOX_CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+        subprocess.run(["systemctl", "restart", SINGBOX_SERVICE_NAME], capture_output=True)
+
+        return jsonify({
+            "success": True,
+            "enabled": enable,
+            "message": "مسدودسازی سایت‌ها و پلتفرم‌های ایرانی در VPN فعال شد." if enable else "مسدودسازی سایت‌ها و پلتفرم‌های ایرانی غیرفعال شد."
+        })
+    except Exception as e:
+        logger.error(f"Error in api_singbox_iran_block: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
 @app.route("/api/singbox/operator-analytics", methods=["GET"])
 def api_singbox_operator_analytics():
     if not check_login():
         return jsonify({"error": "Unauthorized"}), 401
     try:
+        op_settings = get_operator_analytics_settings()
+        if not op_settings.get("enabled", True):
+            return jsonify({
+                "success": True,
+                "enabled": False,
+                "operators": [],
+                "recent_connections": [],
+                "live_connections": [],
+                "active_inbounds": []
+            })
         active_inbounds = []
         if os.path.exists(SINGBOX_CONFIG_FILE):
             try:
@@ -33733,6 +33876,7 @@ def api_singbox_operator_analytics():
 
         return jsonify({
             "success": True,
+            "enabled": True,
             "operators": operators_out,
             "recent_connections": recent_list,
             "live_connections": live_out,
