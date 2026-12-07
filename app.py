@@ -23917,8 +23917,13 @@ def api_ikev2_cert_renew():
 
     try:
         pki_cmd = "pki" if shutil.which("pki") else "ipsec pki"
-        # Ensure CA exists
-        if not os.path.exists(ca_cert) or not os.path.exists(ca_key):
+        # Ensure CA exists and is non-empty
+        if (
+            not os.path.exists(ca_cert)
+            or os.path.getsize(ca_cert) == 0
+            or not os.path.exists(ca_key)
+            or os.path.getsize(ca_key) == 0
+        ):
             os.makedirs("/etc/ipsec.d/cacerts", exist_ok=True)
             os.makedirs("/etc/ipsec.d/private", exist_ok=True)
             subprocess.run(f"{pki_cmd} --gen --type rsa --size 4096 --outform pem > {ca_key}", shell=True, check=True)
