@@ -30737,6 +30737,7 @@ def build_default_singbox_full_suite(options=None):
         },
         "rules": [
             {"action": "sniff"},
+            {"port": [53], "action": "hijack-dns"},
             {"protocol": "dns", "outbound": "direct"},
             {"ip_is_private": True, "outbound": "direct"}
         ]

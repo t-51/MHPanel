@@ -447,7 +447,7 @@ def _resolve_outbound_anti_dpi_caps(ob, tls, do_ech, do_frag):
     is_reality = bool((tls.get("reality") or {}).get("enabled"))
     is_quic = ob_type in ("hysteria2", "tuic")
 
-    frag_allowed = bool(do_frag and not is_quic)
+    frag_allowed = bool(do_frag and not is_quic and not is_reality)
 
     ech_pem = None
     if do_ech and not is_reality and not is_quic and ob_type != "shadowtls":
