@@ -3152,6 +3152,82 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
             logger.error(f"Error building singbox outbounds from config: {e}")
 
     # SSH outbounds (respect Origin Disguise & Sing-box separation)
+    # Cluster Child Nodes: append cached Sing-box outbounds from active sub-nodes
+    if include_singbox_inbounds and not os.path.exists("/www/wwwroot/mhpanel/cluster_node.json"):
+        try:
+            for srv in load_cluster_servers():
+                if not srv.get("is_node") or not srv.get("cached_inbounds"):
+                    continue
+                node_host = (srv.get("node_domain") or srv.get("ip") or "").strip()
+                node_label = (srv.get("name") or node_host).strip()
+                if not node_host:
+                    continue
+                for ib in srv.get("cached_inbounds", []):
+                    itype = ib.get("type")
+                    tag = ib.get("tag") or itype
+                    port = ib.get("listen_port")
+                    if not port or itype not in ("vless", "vmess", "trojan", "hysteria2", "tuic", "shadowsocks"):
+                        continue
+                    c_tag = f"[{node_label}] {tag}"
+                    if c_tag in proxy_tags:
+                        continue
+                    tls_obj = ib.get("tls") or {}
+                    tp_obj = ib.get("transport") or {}
+                    is_real = bool((tls_obj.get("reality") or {}).get("enabled"))
+                    ob = None
+                    if itype == "vless":
+                        ob = {"type": "vless", "tag": c_tag, "server": node_host, "server_port": port, "uuid": u_uuid}
+                        if not tp_obj and is_real:
+                            ob["flow"] = "xtls-rprx-vision"
+                        if tp_obj.get("type") == "ws":
+                            ob["transport"] = {"type": "ws", "path": tp_obj.get("path", "/vless-ws"), "headers": {"Host": tls_obj.get("server_name") or node_host}}
+                        elif tp_obj.get("type") == "grpc":
+                            ob["transport"] = {"type": "grpc", "service_name": tp_obj.get("service_name", "vless-grpc")}
+                        elif tp_obj.get("type") == "httpupgrade":
+                            ob["transport"] = {"type": "httpupgrade", "path": tp_obj.get("path", "/vless-upgrade"), "host": tls_obj.get("server_name") or node_host}
+                        if tls_obj.get("enabled"):
+                            t_cfg = {"enabled": True, "server_name": tls_obj.get("server_name") or node_host}
+                            if is_real:
+                                r_obj = tls_obj.get("reality") or {}
+                                pub_k = r_obj.get("public_key") or get_reality_public_key(r_obj.get("private_key", ""))
+                                s_id = (r_obj.get("short_id") or [""])[0]
+                                t_cfg["utls"] = {"enabled": True, "fingerprint": "chrome"}
+                                t_cfg["reality"] = {"enabled": True, "public_key": pub_k, "short_id": s_id}
+                            ob["tls"] = t_cfg
+                    elif itype == "vmess":
+                        ob = {"type": "vmess", "tag": c_tag, "server": node_host, "server_port": port, "uuid": u_uuid, "security": "auto", "alter_id": 0}
+                        if tp_obj.get("type") == "ws":
+                            ob["transport"] = {"type": "ws", "path": tp_obj.get("path", "/vmess-ws"), "headers": {"Host": tls_obj.get("server_name") or node_host}}
+                        if tls_obj.get("enabled"):
+                            ob["tls"] = {"enabled": True, "server_name": tls_obj.get("server_name") or node_host}
+                    elif itype == "trojan":
+                        ob = {"type": "trojan", "tag": c_tag, "server": node_host, "server_port": port, "password": password}
+                        if tp_obj.get("type") == "ws":
+                            ob["transport"] = {"type": "ws", "path": tp_obj.get("path", "/trojan-ws"), "headers": {"Host": tls_obj.get("server_name") or node_host}}
+                        if tls_obj.get("enabled"):
+                            t_cfg = {"enabled": True, "server_name": tls_obj.get("server_name") or node_host}
+                            if is_real:
+                                r_obj = tls_obj.get("reality") or {}
+                                pub_k = r_obj.get("public_key") or get_reality_public_key(r_obj.get("private_key", ""))
+                                s_id = (r_obj.get("short_id") or [""])[0]
+                                t_cfg["utls"] = {"enabled": True, "fingerprint": "chrome"}
+                                t_cfg["reality"] = {"enabled": True, "public_key": pub_k, "short_id": s_id}
+                            ob["tls"] = t_cfg
+                    elif itype == "hysteria2":
+                        ob = {"type": "hysteria2", "tag": c_tag, "server": node_host, "server_port": port, "password": password, "tls": {"enabled": True, "server_name": tls_obj.get("server_name") or node_host}}
+                        obfs_o = ib.get("obfs") or {}
+                        if obfs_o.get("type") and obfs_o.get("password"):
+                            ob["obfs"] = {"type": obfs_o["type"], "password": obfs_o["password"]}
+                    elif itype == "tuic":
+                        ob = {"type": "tuic", "tag": c_tag, "server": node_host, "server_port": port, "uuid": u_uuid, "password": password, "congestion_control": ib.get("congestion_control", "bbr"), "tls": {"enabled": True, "server_name": tls_obj.get("server_name") or node_host, "alpn": ["h3"]}}
+                    elif itype == "shadowsocks":
+                        ob = {"type": "shadowsocks", "tag": c_tag, "server": node_host, "server_port": port, "method": ib.get("method", "2022-blake3-aes-128-gcm"), "password": ib.get("password", "")}
+                    if ob:
+                        outbounds.append(ob)
+                        proxy_tags.append(c_tag)
+        except Exception as ce:
+            logger.warning(f"Error adding cluster child outbounds: {ce}")
+
     if include_ssh_outbounds:
         _dis_cfg = get_effective_singbox_disguise()
         if _dis_cfg.get("enabled"):
@@ -4796,6 +4872,41 @@ def client_sub_b64(sub_token):
                                     uris.append(slink)
         except Exception as e:
             logger.error(f"Error generating singbox sub links: {e}")
+
+        # Append Sing-box & protocol configs from Cluster Child Nodes (if this server is Master)
+        if not os.path.exists("/www/wwwroot/mhpanel/cluster_node.json"):
+            try:
+                for srv in load_cluster_servers():
+                    if not srv.get("is_node") or not srv.get("cached_inbounds"):
+                        continue
+                    node_host = (srv.get("node_domain") or srv.get("ip") or "").strip()
+                    node_label = (srv.get("name") or node_host).strip()
+                    if not node_host:
+                        continue
+                    for ib in srv.get("cached_inbounds", []):
+                        tag = ib.get("tag")
+                        if not user_inbounds or tag in user_inbounds:
+                            if is_cdn_disguise and not is_inbound_cdn_compatible(ib):
+                                continue
+                            is_real = ib.get("tls", {}).get("reality", {}).get("enabled")
+                            ports_list = get_reality_candidate_ports() if is_real else [None]
+                            for r_port in ports_list:
+                                slink = generate_singbox_share_link(
+                                    ib, node_host, target_user=udata,
+                                    override_port=r_port,
+                                    anti_dpi_opts={"operator": anti_opts["operator"], "ech": (False if is_real else do_ech), "fragment": do_frag, "patterniha": do_pat},
+                                    override_host=node_host
+                                )
+                                if slink:
+                                    if "#" in slink:
+                                        base_u, frag_t = slink.rsplit("#", 1)
+                                        slink = f"{base_u}#[{node_label}] {frag_t}"
+                                    else:
+                                        slink = f"{slink}#[{node_label}] {tag}"
+                                    if slink not in uris:
+                                        uris.append(slink)
+            except Exception as ce:
+                logger.warning(f"Error adding cluster child node links to b64: {ce}")
 
         # Fallback to general uris ONLY if Sing-box separation is disabled
         if not uris and not is_cdn_disguise and not separate_sb:
@@ -30027,10 +30138,11 @@ systemctl is-active mhpanel
             "node_status": "active",
             "cluster_token": cluster_token,
             "panel_port": 9090,
-            "panel_url": f"http://{server_ip}:9090",
+            "panel_url": f"https://{server_ip}:9090",
             "last_provisioned": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         })
 
+        attach_or_sync_node(existing)
         with open(sf, "w") as f:
             json.dump(servers, f, indent=2)
 
@@ -30116,6 +30228,289 @@ def api_server_node_status(ip):
         "panel_active": panel_active,
         "panel_url": f"http://{ip}:{srv.get('panel_port', 9090)}"
     })
+
+CLUSTER_NODE_FILE = "/www/wwwroot/mhpanel/cluster_node.json"
+
+def get_cluster_node_config():
+    if os.path.exists(CLUSTER_NODE_FILE):
+        try:
+            with open(CLUSTER_NODE_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else None
+        except Exception:
+            pass
+    return None
+
+def _verify_cluster_token():
+    cfg = get_cluster_node_config()
+    if not cfg or not cfg.get("cluster_token"):
+        return False
+    tok = (request.headers.get("X-Cluster-Token") or "").strip()
+    return bool(tok and secrets.compare_digest(tok, str(cfg["cluster_token"])))
+
+def load_cluster_servers():
+    sf = get_servers_file()
+    if os.path.exists(sf):
+        try:
+            with open(sf, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except Exception:
+            pass
+    return []
+
+def save_cluster_servers(servers):
+    sf = get_servers_file()
+    os.makedirs(os.path.dirname(sf), exist_ok=True)
+    with open(sf, "w", encoding="utf-8") as f:
+        json.dump(servers, f, indent=2, ensure_ascii=False)
+
+def call_cluster_node(srv, path, method="GET", payload=None, timeout=12):
+    import ssl
+    ip = (srv.get("ip") or "").strip()
+    port = int(srv.get("panel_port") or 9090)
+    token = str(srv.get("cluster_token") or "")
+    ctx = ssl._create_unverified_context()
+    headers = {"X-Cluster-Token": token, "Content-Type": "application/json"}
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    last_err = ""
+    for scheme in ("https", "http"):
+        url = f"{scheme}://{ip}:{port}{path}"
+        try:
+            req = urllib.request.Request(url, data=body, headers=headers, method=method)
+            with urllib.request.urlopen(req, context=(ctx if scheme == "https" else None), timeout=timeout) as resp:
+                return True, json.loads(resp.read().decode("utf-8", errors="ignore"))
+        except Exception as e:
+            last_err = str(e)
+    return False, {"error": last_err}
+
+def attach_or_sync_node(srv):
+    results = {"nas": False, "radius": False, "info": False, "singbox_sync": False}
+    node_ip = (srv.get("ip") or "").strip()
+    node_name = (srv.get("name") or node_ip).strip()
+    master_ip = get_server_public_ip()
+    radius_secret = "testing123"
+
+    # 1. Register Child IP as FreeRADIUS NAS on Master + open firewall 1812/1813 UDP
+    try:
+        nas_list = get_radius_nas_data()
+        existing_nas = next((n for n in nas_list if n.get("ip") == node_ip), None)
+        if not existing_nas:
+            nas_list.append({
+                "id": f"node_{node_ip.replace('.', '_')}",
+                "name": f"Node-{node_name}",
+                "ip": node_ip,
+                "secret": radius_secret,
+                "type": "other",
+                "desc": "Auto-registered Cluster Child Node"
+            })
+        else:
+            radius_secret = existing_nas.get("secret") or radius_secret
+        save_radius_nas_data(nas_list)
+        subprocess.run(["iptables", "-C", "INPUT", "-s", node_ip, "-p", "udp", "--dport", "1812", "-j", "ACCEPT"], capture_output=True)
+        if subprocess.run(["iptables", "-C", "INPUT", "-s", node_ip, "-p", "udp", "--dport", "1812", "-j", "ACCEPT"], capture_output=True).returncode != 0:
+            subprocess.run(["iptables", "-I", "INPUT", "1", "-s", node_ip, "-p", "udp", "--dport", "1812", "-j", "ACCEPT"], capture_output=True)
+        if subprocess.run(["iptables", "-C", "INPUT", "-s", node_ip, "-p", "udp", "--dport", "1813", "-j", "ACCEPT"], capture_output=True).returncode != 0:
+            subprocess.run(["iptables", "-I", "INPUT", "1", "-s", node_ip, "-p", "udp", "--dport", "1813", "-j", "ACCEPT"], capture_output=True)
+        results["nas"] = True
+    except Exception as e:
+        logger.warning(f"Cluster NAS registration warning: {e}")
+
+    # 2. Configure Child RADIUS client -> Master
+    ok_r, _ = call_cluster_node(srv, "/api/cluster/configure-radius", method="POST", payload={
+        "master_ip": master_ip,
+        "radius_secret": radius_secret,
+        "radius_port": 1812
+    })
+    results["radius"] = ok_r
+
+    # 3. Fetch Child info & cache Sing-box inbounds + domain
+    ok_i, info = call_cluster_node(srv, "/api/cluster/info", method="GET")
+    if ok_i and isinstance(info, dict) and info.get("success"):
+        srv["node_domain"] = info.get("domain") or ""
+        srv["cached_inbounds"] = info.get("inbounds") or []
+        srv["cached_protocols"] = info.get("protocols") or {}
+        srv["node_status"] = "active"
+        srv["last_synced"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        results["info"] = True
+
+    # 4. Push Master Sing-box users -> Child
+    try:
+        users = load_singbox_users()
+        ok_s, _ = call_cluster_node(srv, "/api/cluster/sync-singbox-users", method="POST", payload={"users": users}, timeout=15)
+        results["singbox_sync"] = ok_s
+    except Exception as e:
+        logger.warning(f"Cluster Sing-box user sync warning: {e}")
+
+    return results
+
+def sync_singbox_users_to_cluster_nodes_async():
+    if os.path.exists(CLUSTER_NODE_FILE):
+        return  # Child nodes do not push to other nodes
+    servers = [s for s in load_cluster_servers() if s.get("is_node")]
+    if not servers:
+        return
+    users = load_singbox_users()
+    def _worker():
+        for srv in servers:
+            try:
+                call_cluster_node(srv, "/api/cluster/sync-singbox-users", method="POST", payload={"users": users}, timeout=12)
+            except Exception:
+                pass
+    threading.Thread(target=_worker, daemon=True).start()
+
+@app.route("/api/cluster/info", methods=["GET"])
+def api_cluster_info():
+    if not _verify_cluster_token():
+        return jsonify({"error": "Forbidden"}), 403
+    inbounds_clean = []
+    if os.path.exists(SINGBOX_CONFIG_FILE):
+        try:
+            with open(SINGBOX_CONFIG_FILE, "r", encoding="utf-8") as f:
+                sb_cfg = json.load(f)
+            for ib in sb_cfg.get("inbounds", []):
+                ib_copy = dict(ib)
+                ib_copy.pop("users", None)
+                # Ensure Reality public_key is included for Master subscription generation
+                tls_o = ib_copy.get("tls")
+                if isinstance(tls_o, dict) and isinstance(tls_o.get("reality"), dict) and tls_o["reality"].get("enabled"):
+                    r_o = dict(tls_o["reality"])
+                    if not r_o.get("public_key") and r_o.get("private_key"):
+                        r_o["public_key"] = get_reality_public_key(r_o["private_key"])
+                    r_o.pop("private_key", None)
+                    tls_copy = dict(tls_o)
+                    tls_copy["reality"] = r_o
+                    ib_copy["tls"] = tls_copy
+                inbounds_clean.append(ib_copy)
+        except Exception:
+            pass
+    return jsonify({
+        "success": True,
+        "public_ip": get_server_public_ip(),
+        "domain": get_valid_server_domain() or "",
+        "inbounds": inbounds_clean,
+        "protocols": {
+            "singbox": os.path.exists(SINGBOX_CONFIG_FILE),
+            "ocserv": os.path.exists("/etc/ocserv/ocserv.conf"),
+            "openvpn": os.path.exists("/etc/openvpn/server.conf"),
+            "ikev2": os.path.exists("/etc/ipsec.conf"),
+            "wireguard": os.path.exists("/etc/wireguard/wg0.conf")
+        }
+    })
+
+@app.route("/api/cluster/sync-singbox-users", methods=["POST"])
+def api_cluster_sync_singbox_users():
+    if not _verify_cluster_token():
+        return jsonify({"error": "Forbidden"}), 403
+    req = request.get_json(silent=True) or {}
+    incoming = req.get("users")
+    if not isinstance(incoming, list):
+        return jsonify({"error": "Invalid users payload"}), 400
+    save_singbox_users(incoming)
+    ok, err = sync_singbox_users_to_config()
+    return jsonify({"success": bool(ok), "count": len(incoming), "error": err if not ok else ""})
+
+@app.route("/api/cluster/configure-radius", methods=["POST"])
+def api_cluster_configure_radius():
+    if not _verify_cluster_token():
+        return jsonify({"error": "Forbidden"}), 403
+    req = request.get_json(silent=True) or {}
+    master_ip = (req.get("master_ip") or "").strip()
+    secret = (req.get("radius_secret") or "testing123").strip()
+    port = int(req.get("radius_port") or 1812)
+    if not master_ip:
+        return jsonify({"error": "master_ip required"}), 400
+    updated = []
+    for path in ("/etc/pam_radius_auth.conf", "/etc/raddb/server", "/etc/radcli/servers"):
+        if os.path.exists(os.path.dirname(path)):
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(f"# Managed by MHPanel Master Cluster\n{master_ip}:{port}\t{secret}\t3\n")
+                os.chmod(path, 0o600)
+                updated.append(path)
+            except Exception:
+                pass
+    # Update strongSwan eap-radius if present
+    eap_rad = "/etc/strongswan.d/charon/eap-radius.conf"
+    if os.path.exists(eap_rad):
+        try:
+            with open(eap_rad, "w", encoding="utf-8") as f:
+                f.write(f"eap-radius {{\n  load = yes\n  accounting = yes\n  servers {{\n    master {{\n      address = {master_ip}\n      secret = {secret}\n      port = {port}\n    }}\n  }}\n}}\n")
+            updated.append(eap_rad)
+        except Exception:
+            pass
+    return jsonify({"success": True, "master_ip": master_ip, "updated": updated})
+
+@app.route("/api/servers/attach", methods=["POST"])
+def api_servers_attach():
+    if not check_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    req = request.get_json(silent=True) or {}
+    server_ip = (req.get("ip") or "").strip()
+    ssh_port = int(req.get("port") or 22)
+    user = (req.get("user") or "root").strip()
+    password = (req.get("pass") or "").strip()
+    name = (req.get("name") or server_ip).strip()
+    if not server_ip or not password:
+        return jsonify({"error": "آدرس آی‌پی و رمز عبور سرور ریموت الزامی است."}), 400
+
+    master_ip = get_server_public_ip()
+    servers = load_cluster_servers()
+    existing = next((s for s in servers if s.get("ip") == server_ip), None)
+    cluster_token = (existing or {}).get("cluster_token") or secrets.token_hex(16)
+
+    remote_attach = f"""#!/bin/bash
+set -e
+cat << 'NODE_EOF' > /www/wwwroot/mhpanel/cluster_node.json
+{{
+    "role": "node",
+    "master_ip": "{master_ip}",
+    "cluster_token": "{cluster_token}",
+    "node_name": "{name}",
+    "attached_at": "{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+}}
+NODE_EOF
+systemctl is-active mhpanel || systemctl start mhpanel
+"""
+    cmd = ["sshpass", "-p", password, "ssh", "-p", str(ssh_port), "-o", "StrictHostKeyChecking=no", "-o", "PubkeyAuthentication=no", "-o", "ConnectTimeout=10", f"{user}@{server_ip}", "bash -s"]
+    p = subprocess.run(cmd, input=remote_attach, text=True, capture_output=True, timeout=30)
+    if p.returncode != 0:
+        return jsonify({"error": f"خطا در اتصال SSH به نود {server_ip}: {p.stderr.strip()[:180]}"}), 500
+
+    if not existing:
+        existing = {"ip": server_ip}
+        servers.append(existing)
+    existing.update({
+        "name": name,
+        "port": ssh_port,
+        "user": user,
+        "pass": password,
+        "is_node": True,
+        "cluster_token": cluster_token,
+        "panel_port": 9090,
+        "panel_url": f"https://{server_ip}:9090",
+        "last_provisioned": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    })
+    sync_res = attach_or_sync_node(existing)
+    save_cluster_servers(servers)
+    return jsonify({
+        "success": True,
+        "message": f"سرور {server_ip} با موفقیت به عنوان نود زیرمجموعه متصل و با ردیوس و سینگ‌باکس همگام‌سازی شد.",
+        "sync": sync_res
+    })
+
+@app.route("/api/servers/sync-all", methods=["POST"])
+def api_servers_sync_all():
+    if not check_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    servers = load_cluster_servers()
+    summary = []
+    for srv in servers:
+        if srv.get("is_node"):
+            res = attach_or_sync_node(srv)
+            summary.append({"ip": srv.get("ip"), "name": srv.get("name"), **res})
+    save_cluster_servers(servers)
+    return jsonify({"success": True, "synced_count": len(summary), "results": summary})
 
 # --- 5. Sing-box Universal Protocol Suite Engine ---
 
@@ -31039,7 +31434,7 @@ def validate_singbox_config(cfg_obj):
             os.remove(tmp_path)
         return False, str(e)
 
-def generate_singbox_share_link(inbound, host_ip, target_user=None, override_port=None, anti_dpi_opts=None):
+def generate_singbox_share_link(inbound, host_ip, target_user=None, override_port=None, anti_dpi_opts=None, override_host=None):
     itype = inbound.get("type", "vless")
     port = inbound.get("listen_port", 443)
     tag = inbound.get("tag", itype)
@@ -31050,9 +31445,9 @@ def generate_singbox_share_link(inbound, host_ip, target_user=None, override_por
     reality_enabled = reality_obj.get("enabled", False)
     sni = tls_obj.get("server_name") or reality_obj.get("handshake", {}).get("server", "digikala.com")
 
-    server_pub_ip = get_server_public_ip() or "212.227.143.16"
-    clean_proxy_srv = get_valid_server_domain() or "vpn.kigaping.com"
-    if is_sensitive_domain(clean_proxy_srv):
+    server_pub_ip = override_host or get_server_public_ip() or "212.227.143.16"
+    clean_proxy_srv = override_host or get_valid_server_domain() or "vpn.kigaping.com"
+    if not override_host and is_sensitive_domain(clean_proxy_srv):
         clean_proxy_srv = "vpn.kigaping.com"
 
     # Anti-DPI domain sanitization: Never leak sensitive keywords in SNI or host
@@ -31113,8 +31508,8 @@ def generate_singbox_share_link(inbound, host_ip, target_user=None, override_por
         else:
             inbound_port = int(inbound.get("listen_port", 443))
             port = inbound_port if inbound_port in HTTPS_PORTS else 443
-        # Host address should be the panel domain itself
-        panel_host = get_panel_sub_domain() or get_valid_server_domain() or server_pub_ip
+        # Host address should be the panel domain itself (or override_host for cluster child nodes)
+        panel_host = override_host or get_panel_sub_domain() or get_valid_server_domain() or server_pub_ip
         target_server = panel_host
     else:
         if override_port:
@@ -31994,7 +32389,12 @@ def sync_singbox_users_to_config():
                     ib.pop("users", None)
 
     # Sync route rules for user outbound routing & Clash API user attribution
-    rules = []
+    old_rules = cfg.get("route", {}).get("rules", [])
+    rules = [{"action": "sniff"}, {"port": [53], "action": "hijack-dns"}]
+    for r in old_rules:
+        if isinstance(r, dict) and (r.get("domain_suffix") == [".ir"] or (isinstance(r.get("rule_set"), list) and ("geosite-ir" in r.get("rule_set") or "geoip-ir" in r.get("rule_set")))):
+            if r not in rules:
+                rules.append(r)
     for u in active_users:
         target_ob = u.get("outbound")
         if not target_ob or not any(ob.get("tag") == target_ob for ob in cfg.get("outbounds", [])):
@@ -32015,6 +32415,7 @@ def sync_singbox_users_to_config():
         json.dump(cfg, f, indent=2, ensure_ascii=False)
 
     subprocess.run(["systemctl", "restart", SINGBOX_SERVICE_NAME], capture_output=True)
+    sync_singbox_users_to_cluster_nodes_async()
     return True, ""
 
 def build_inbound_from_request(req, existing_inbound=None):

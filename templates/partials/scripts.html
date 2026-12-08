@@ -11292,12 +11292,16 @@
                                 <i data-lucide="zap" style="width: 13px; height: 13px; color: #10b981;"></i>
                                 <span style="font-size: 11px;">تست SSH</span>
                             </button>
+                            <button type="button" class="btn btn-primary btn-sm" onclick="attachClusterNode('${srv.ip}', ${srv.port || 22}, '${srv.user || 'root'}', '${srv.pass || ''}', '${escapeHtml(srv.name || srv.ip)}')" style="padding: 5px 9px; background: linear-gradient(135deg, #059669 0%, #10b981 100%);" title="اتصال پنل موجود به کلاستر + ردیوس + سینگ‌باکس">
+                                <i data-lucide="link" style="width: 13px; height: 13px;"></i>
+                                <span style="font-size: 11px;">${isNode ? 'همگام‌سازی نود' : 'اتصال نود'}</span>
+                            </button>
                             <button type="button" class="btn btn-primary btn-sm" onclick="openServerProvisionModal('${srv.ip}', ${srv.port || 22}, '${srv.user || 'root'}', '${srv.pass || ''}', '${escapeHtml(srv.name || srv.ip)}')" style="padding: 5px 9px; background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);" title="نصب و استقرار خودکار پنل روی نود">
                                 <i data-lucide="rocket" style="width: 13px; height: 13px;"></i>
-                                <span style="font-size: 11px;">استقرار نود</span>
+                                <span style="font-size: 11px;">نصب کامل</span>
                             </button>
                             ${isNode ? `
-                            <a href="http://${srv.ip}:${srv.panel_port || 9090}" target="_blank" class="btn btn-secondary btn-sm" style="padding: 5px 9px; color: #0284c7;" title="ورود مستقیم به پنل نود">
+                            <a href="https://${srv.ip}:${srv.panel_port || 9090}" target="_blank" class="btn btn-secondary btn-sm" style="padding: 5px 9px; color: #0284c7;" title="ورود مستقیم به پنل نود">
                                 <i data-lucide="external-link" style="width: 13px; height: 13px;"></i>
                                 <span style="font-size: 11px;">پنل نود</span>
                             </a>` : ''}
@@ -11336,6 +11340,28 @@
                 }
             }
         } catch (e) {}
+    }
+
+    async function attachClusterNode(ip, port, user, pass, name) {
+        toggleLoading(true, `در حال اتصال و همگام‌سازی نود ${name || ip} با سرور مادر (RADIUS + Sing-box)...`);
+        try {
+            const res = await fetch("/api/servers/attach", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ip, port, user, pass, name })
+            });
+            const data = await res.json();
+            toggleLoading(false);
+            if (res.ok && data.success) {
+                showToast(data.message, "success");
+                fetchServers();
+            } else {
+                showToast(`خطا: ${data.error || "اتصال ناموفق"}`, "error");
+            }
+        } catch (e) {
+            toggleLoading(false);
+            showToast("خطای شبکه در اتصال نود کلاستر", "error");
+        }
     }
 
     async function testServerSsh(ip, port, user, pass) {
