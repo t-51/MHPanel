@@ -719,7 +719,7 @@
                     <span>پیش‌نمایش کانفیگ‌های تولیدی به تفکیک اپراتور (Clean IP Operator Links Preview)</span>
                 </h4>
                 <p style="margin: 0 0 12px 0; font-size: 12px; color: var(--text-muted);">
-                    نمونه کانفیگ‌های VLESS-WS و Trojan-WS برای هر اپراتور که به صورت خودکار در سابسکرایب کاربران قرار می‌گیرند.
+                    نمونه کانفیگ‌های VLESS / Trojan / VMess با ترنسپورت‌های WS، HTTPUpgrade، gRPC و HTTP/2 برای هر اپراتور که به صورت خودکار در سابسکرایب کاربران قرار می‌گیرند.
                 </p>
                 <div id="sb-cleanips-samples-box" style="display: flex; flex-direction: column; gap: 10px;">
                     <div style="color: var(--text-muted); font-size: 12px;">در حال آماده‌سازی پیش‌نمایش...</div>
@@ -1631,6 +1631,7 @@
                             <option value="ws">WebSocket (WS - کپسوله‌سازی بسته‌ها برای عبور از پشت CDN و کلودفلر)</option>
                             <option value="grpc">gRPC (مالتی‌پلکس پیشرفته بر بستر HTTP/2 با کمترین تاخیر در موبایل)</option>
                             <option value="httpupgrade">HTTPUpgrade (جایگزین مدرن و بسیار سبک‌تر از WS با پینگ کمتر)</option>
+                            <option value="http">HTTP/2 (H2 - عبور از پشت CDN کلودفلر بر بستر TLS)</option>
                         </select>
                         <small style="color: var(--text-muted); font-size: 10.5px; margin-top: 4px; display: block; line-height: 1.5;">
                             <strong>🎯 کاربرد:</strong> شیوه کپسوله‌سازی داده‌ها در لایه ۴ شبکه.<br>
@@ -1656,6 +1657,12 @@
                         <label class="form-label" style="font-size: 11px; font-weight: 600;">مسیر HTTPUpgrade (Path):</label>
                         <input type="text" class="form-input" id="sb-httpupgrade-path" value="/vless-upgrade" placeholder="e.g. /vless-upgrade">
                         <small style="color: var(--text-muted); font-size: 10.5px;">مسیر ارتقای پروتکل بدون سربار هدرهای سنتی وب‌سوکت؛ پینگ بهتر در سرورهای ابری CDN.</small>
+                    </div>
+
+                    <div id="sb-http-fields" style="display: none; flex-direction: column; gap: 6px;">
+                        <label class="form-label" style="font-size: 11px; font-weight: 600;">مسیر HTTP/2 (H2 Path):</label>
+                        <input type="text" class="form-input" id="sb-http-path" value="/vless-h2" placeholder="e.g. /vless-h2">
+                        <small style="color: var(--text-muted); font-size: 10.5px;">مسیر HTTP/2 سازگار با TLS و CDN کلودفلر.</small>
                     </div>
 
                     <!-- Advanced Sing-box Inbound Engine Options -->
@@ -1915,6 +1922,7 @@
                             <option value="ws">WebSocket (WS - استتار پشت CDN و کلادفلر)</option>
                             <option value="grpc">gRPC (مالتی‌پلکس پیشرفته)</option>
                             <option value="httpupgrade">HTTPUpgrade (جایگزین مدرن WS)</option>
+                            <option value="http">HTTP/2 (H2 - عبور از پشت CDN کلودفلر)</option>
                         </select>
                     </div>
 
@@ -1931,6 +1939,11 @@
                     <div id="sb-edit-httpupgrade-fields" style="display: none; flex-direction: column; gap: 6px;">
                         <label class="form-label" style="font-size: 11px;">مسیر HTTPUpgrade (Path):</label>
                         <input type="text" class="form-input" id="sb-edit-httpupgrade-path" value="/vless-upgrade" placeholder="e.g. /vless-upgrade">
+                    </div>
+
+                    <div id="sb-edit-http-fields" style="display: none; flex-direction: column; gap: 6px;">
+                        <label class="form-label" style="font-size: 11px;">مسیر HTTP/2 (H2 Path):</label>
+                        <input type="text" class="form-input" id="sb-edit-http-path" value="/vless-h2" placeholder="e.g. /vless-h2">
                     </div>
 
                     <!-- Advanced Sing-box Inbound Engine Options for Edit -->
@@ -3781,8 +3794,16 @@
                 <label style="display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid rgba(59,130,246,0.35); border-radius: 10px; background: rgba(59,130,246,0.06); cursor: pointer;">
                     <input type="checkbox" id="sb-auto-opt-cdn" checked onchange="updateSingboxAutoSuiteGuidance()" style="margin-top: 3px; width: 16px; height: 16px;">
                     <div style="flex: 1;">
-                        <div style="font-weight: 700; font-size: 13px; color: var(--text-primary);">☁️ کانفیگ‌های IP تمیز / Cloudflare CDN (VLESS-WS / VMess-WS / Trojan-WS)</div>
-                        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.5;">ضروری برای عبور از فیلترینگ وقتی IP سرور مسدود است؛ اتصال از طریق Clean IP کلودفلر بدون لو رفتن IP سرور. (نیازمند دامنه ثبت‌شده روی سرور)</div>
+                        <div style="font-weight: 700; font-size: 13px; color: var(--text-primary);">☁️ کانفیگ‌های IP سفید / Cloudflare CDN (VLESS / VMess / Trojan × WS + HTTPUpgrade + gRPC + HTTP/2)</div>
+                        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.5;">ساخت خودکار تمام پروتکل‌ها و ترنزمیشن‌های سازگار با IP سفید کلودفلر برای عبور از فیلتر بودن IP سرور (توجه: TCP خام از پروکسی HTTP کلودفلر عبور نمی‌کند؛ برای TCP+TLS مستقیم از گزینه پایین استفاده کنید).</div>
+                    </div>
+                </label>
+
+                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid rgba(6,182,212,0.35); border-radius: 10px; background: rgba(6,182,212,0.06); cursor: pointer;">
+                    <input type="checkbox" id="sb-auto-opt-direct-tls" checked onchange="updateSingboxAutoSuiteGuidance()" style="margin-top: 3px; width: 16px; height: 16px;">
+                    <div style="flex: 1;">
+                        <div style="font-weight: 700; font-size: 13px; color: var(--text-primary);">🔒 کانفیگ‌های TLS مستقیم بدون IP سفید (VLESS-TCP-TLS / Trojan-TCP-TLS / NaiveProxy)</div>
+                        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.5;">اتصال مستقیم روی بستر TCP+TLS با حداکثر سرعت و بدون نیاز به IP سفید کلودفلر (نیازمند دامنه ثبت‌شده روی سرور؛ قابل ترکیب با Fragment).</div>
                     </div>
                 </label>
 

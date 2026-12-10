@@ -257,7 +257,7 @@ else:
     VPN_CERT_DIR = "/etc/vpn-ca"
     PANEL_SSL_DIR = "/etc/vpnpanel/ssl"
 
-PANEL_VERSION = "1.8.3"
+PANEL_VERSION = "1.8.4"
 GITHUB_REPO = "t-51/MHPanel"
 TOTP_CONFIG_FILE = "/www/wwwroot/mhpanel/totp_config.json"
 SUB_SETTINGS_FILE = "/www/wwwroot/mhpanel/sub_settings.json"
@@ -2652,6 +2652,93 @@ DEFAULT_OPERATOR_CLEAN_IPS = [
     }
 ]
 
+# All Sing-box protocol + transport combinations that work over Cloudflare CDN Clean IPs
+# (Raw TCP cannot traverse Cloudflare HTTP/HTTPS CDN proxy; WS, HTTPUpgrade, gRPC, and HTTP/2 do.)
+CLOUDFLARE_CDN_CLEANIP_PRESETS = [
+    ("vless", "ws", "VLESS-WS", "/vless-ws"),
+    ("vless", "httpupgrade", "VLESS-HTTPUpgrade", "/vless-up-tls"),
+    ("vless", "grpc", "VLESS-gRPC", "vless-grpc-tls"),
+    ("vless", "http", "VLESS-HTTP2", "/vless-h2"),
+    ("trojan", "ws", "Trojan-WS", "/trojan-ws"),
+    ("trojan", "httpupgrade", "Trojan-HTTPUpgrade", "/trojan-up"),
+    ("trojan", "grpc", "Trojan-gRPC", "trojan-grpc"),
+    ("trojan", "http", "Trojan-HTTP2", "/trojan-h2"),
+    ("vmess", "ws", "VMess-WS", "/vmess-ws"),
+    ("vmess", "httpupgrade", "VMess-HTTPUpgrade", "/vmess-up"),
+    ("vmess", "grpc", "VMess-gRPC", "vmess-grpc"),
+    ("vmess", "http", "VMess-HTTP2", "/vmess-h2"),
+]
+
+def _build_cleanip_share_uri(proto, transport, uid, pwd, cip, cf_domain, path_or_svc, title, anti_query="", port=443):
+    """Build a V2Ray/Sing-box share URI for a Cloudflare CDN Clean IP."""
+    from urllib.parse import quote
+    proto = (proto or "").lower()
+    tp = (transport or "ws").lower()
+    if proto == "vmess":
+        net_map = {"ws": "ws", "httpupgrade": "httpupgrade", "grpc": "grpc", "http": "h2"}
+        vmess_dict = {
+            "v": "2",
+            "ps": title,
+            "add": cip,
+            "port": str(port),
+            "id": uid,
+            "aid": "0",
+            "scy": "auto",
+            "net": net_map.get(tp, tp),
+            "type": "gun" if tp == "grpc" else "none",
+            "host": cf_domain,
+            "path": path_or_svc,
+            "tls": "tls",
+            "sni": cf_domain,
+        }
+        return f"vmess://{base64.b64encode(json.dumps(vmess_dict).encode()).decode()}"
+
+    cred = uid if proto == "vless" else pwd
+    base = f"{proto}://{cred}@{cip}:{port}?security=tls&sni={cf_domain}&type={tp}"
+    if proto == "vless":
+        base += "&encryption=none"
+    if tp in ("ws", "httpupgrade", "http"):
+        base += f"&host={cf_domain}&path={quote(path_or_svc, safe='')}"
+    elif tp == "grpc":
+        base += f"&serviceName={quote(path_or_svc, safe='')}&mode=gun"
+    if anti_query:
+        base += anti_query
+    return f"{base}#{title}"
+
+def _build_cleanip_singbox_outbound(proto, transport, uid, pwd, cip, cf_domain, path_or_svc, tag, port=443):
+    """Build a Sing-box client outbound dict for a Cloudflare CDN Clean IP."""
+    proto = (proto or "").lower()
+    tp = (transport or "ws").lower()
+    ob = {
+        "type": proto,
+        "tag": tag,
+        "server": cip,
+        "server_port": port,
+        "tls": {
+            "enabled": True,
+            "server_name": cf_domain,
+            "utls": {"enabled": True, "fingerprint": "chrome"},
+        },
+    }
+    if proto == "vless":
+        ob["uuid"] = uid
+    elif proto == "vmess":
+        ob["uuid"] = uid
+        ob["alter_id"] = 0
+        ob["security"] = "auto"
+    elif proto == "trojan":
+        ob["password"] = pwd
+
+    if tp == "ws":
+        ob["transport"] = {"type": "ws", "path": path_or_svc, "headers": {"Host": cf_domain}}
+    elif tp == "httpupgrade":
+        ob["transport"] = {"type": "httpupgrade", "path": path_or_svc, "host": cf_domain}
+    elif tp == "grpc":
+        ob["transport"] = {"type": "grpc", "service_name": path_or_svc}
+    elif tp == "http":
+        ob["transport"] = {"type": "http", "host": [cf_domain], "path": path_or_svc}
+    return ob
+
 def get_singbox_clean_ips_config():
     default_cfg = {
         "operators": [],
@@ -2979,6 +3066,8 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
                         ob["transport"] = {"type": "grpc", "service_name": tp_obj.get("service_name", "vless-grpc")}
                     elif tp_type == "httpupgrade":
                         ob["transport"] = {"type": "httpupgrade", "path": tp_obj.get("path", "/vless-upgrade")}
+                    elif tp_type == "http":
+                        ob["transport"] = {"type": "http", "path": tp_obj.get("path", "/vless-h2")}
 
                     if ob:
                         _dis_ob = apply_disguise_to_outbound(ob, ib)
@@ -3012,6 +3101,8 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
                         ob["transport"] = {"type": "grpc", "service_name": tp_obj.get("service_name", "vmess-grpc")}
                     elif tp_type == "httpupgrade":
                         ob["transport"] = {"type": "httpupgrade", "path": tp_obj.get("path", "/vmess-up")}
+                    elif tp_type == "http":
+                        ob["transport"] = {"type": "http", "path": tp_obj.get("path", "/vmess-h2")}
 
                 elif itype == "trojan":
                     if reality_enabled:
@@ -3056,6 +3147,8 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
                         ob["transport"] = {"type": "grpc", "service_name": tp_obj.get("service_name", "trojan-grpc")}
                     elif tp_type == "httpupgrade":
                         ob["transport"] = {"type": "httpupgrade", "path": tp_obj.get("path", "/trojan-up")}
+                    elif tp_type == "http":
+                        ob["transport"] = {"type": "http", "path": tp_obj.get("path", "/trojan-h2")}
 
                 elif itype == "hysteria2":
                     target_srv = clean_proxy_srv
@@ -3286,47 +3379,23 @@ def generate_singbox_ssh_config(username, password, domain, pub_ip, operator_cod
                 op_ips = op.get("ips") or []
                 if not op_ips: continue
                 first_ip = op_ips[0]
-                cloud_outbound = {
-                    "type": "trojan",
-                    "tag": f"MHPanel - [{op_name}] Trojan-WS",
-                    "server": first_ip,
-                    "server_port": 443,
-                    "password": password or "Sb_fhatutsq",
-                    "tls": {
-                        "enabled": True,
-                        "server_name": cf_domain,
-                        "utls": {"enabled": True, "fingerprint": "chrome"}
-                    },
-                    "transport": {
-                        "type": "ws",
-                        "path": "/trojan-ws",
-                        "headers": {"Host": cf_domain}
-                    }
-                }
-                outbounds.append(cloud_outbound)
-                proxy_tags.append(cloud_outbound["tag"])
+                for c_proto, c_tp, c_label, c_path in CLOUDFLARE_CDN_CLEANIP_PRESETS:
+                    ob_tag = f"MHPanel - [{op_name}] {c_label}"
+                    cloud_outbound = _build_cleanip_singbox_outbound(
+                        c_proto, c_tp, u_uuid, password or "Sb_fhatutsq", first_ip, cf_domain, c_path, ob_tag
+                    )
+                    outbounds.append(cloud_outbound)
+                    proxy_tags.append(ob_tag)
         else:
             clean_ips = sb_clean_cfg.get("clean_ips") or ["104.18.119.142"]
             clean_ip = clean_ips[0] if clean_ips else "104.18.119.142"
-            cloud_outbound = {
-                "type": "trojan",
-                "tag": "MHPanel - [Cloud Clean IP] Trojan-WS",
-                "server": clean_ip,
-                "server_port": 443,
-                "password": password or "Sb_fhatutsq",
-                "tls": {
-                    "enabled": True,
-                    "server_name": cf_domain,
-                    "utls": {"enabled": True, "fingerprint": "chrome"}
-                },
-                "transport": {
-                    "type": "ws",
-                    "path": "/trojan-ws",
-                    "headers": {"Host": cf_domain}
-                }
-            }
-            outbounds.append(cloud_outbound)
-            proxy_tags.append(cloud_outbound["tag"])
+            for c_proto, c_tp, c_label, c_path in CLOUDFLARE_CDN_CLEANIP_PRESETS:
+                ob_tag = f"MHPanel - [Cloud Clean IP] {c_label}"
+                cloud_outbound = _build_cleanip_singbox_outbound(
+                    c_proto, c_tp, u_uuid, password or "Sb_fhatutsq", clean_ip, cf_domain, c_path, ob_tag
+                )
+                outbounds.append(cloud_outbound)
+                proxy_tags.append(ob_tag)
 
         frag_outbound = {
             "type": "socks",
@@ -3502,7 +3571,8 @@ def generate_snispoof_sub_uris(username, password, u_uuid, domain, pub_ip):
         uid = u_uuid or d_sni.get("r_uuid", "b3204bcf-5f1a-423c-8c14-7bbf63d2d4bc")
 
         # 1. Cloud Mode URIs (Clean IP + Cloudflare Domain) per Operator
-        # Cloudflare Clean IP ONLY works on WebSocket (ws) and REQUIRES a real Cloudflare registered domain
+        # Cloudflare Clean IP works on WebSocket (ws), HTTPUpgrade (httpupgrade), gRPC (grpc), and HTTP/2 (http)
+        # and REQUIRES a real Cloudflare registered domain.
         cloud_uris = []
         if has_real_cf_domain and operators:
             for op in operators:
@@ -3517,54 +3587,20 @@ def generate_snispoof_sub_uris(username, password, u_uuid, domain, pub_ip):
                     pass
                 for idx, cip in enumerate(op_ips, 1):
                     tag_prefix = f"[{op_name}]" if len(op_ips) == 1 else f"[{op_name}-{idx}]"
-                    # VLESS-WS
-                    vless_title = f"MHPanel - {tag_prefix} VLESS-WS ({username})"
-                    cloud_uris.append({
-                        "name": vless_title,
-                        "uri": f"vless://{uid}@{cip}:443?security=tls&sni={cf_domain}&type=ws&host={cf_domain}&path=%2Fvless-ws{anti_query}#{vless_title}",
-                        "type": f"VLESS-WS ({op_name})",
-                        "operator": op_code,
-                        "server": cip,
-                        "port": 443,
-                        "sni": cf_domain
-                    })
-                    # Trojan-WS
-                    trojan_title = f"MHPanel - {tag_prefix} Trojan-WS ({username})"
-                    cloud_uris.append({
-                        "name": trojan_title,
-                        "uri": f"trojan://{pwd}@{cip}:443?security=tls&sni={cf_domain}&type=ws&host={cf_domain}&path=%2Ftrojan-ws{anti_query}#{trojan_title}",
-                        "type": f"Trojan-WS ({op_name})",
-                        "operator": op_code,
-                        "server": cip,
-                        "port": 443,
-                        "sni": cf_domain
-                    })
-                    # VMess-WS
-                    vmess_title = f"MHPanel - {tag_prefix} VMess-WS ({username})"
-                    vmess_ws_dict = {
-                        "v": "2",
-                        "ps": vmess_title,
-                        "add": cip,
-                        "port": "443",
-                        "id": uid,
-                        "aid": "0",
-                        "scy": "auto",
-                        "net": "ws",
-                        "type": "none",
-                        "host": cf_domain,
-                        "path": "/vmess-ws",
-                        "tls": "tls",
-                        "sni": cf_domain
-                    }
-                    cloud_uris.append({
-                        "name": vmess_title,
-                        "uri": f"vmess://{base64.b64encode(json.dumps(vmess_ws_dict).encode()).decode()}",
-                        "type": f"VMess-WS ({op_name})",
-                        "operator": op_code,
-                        "server": cip,
-                        "port": 443,
-                        "sni": cf_domain
-                    })
+                    for c_proto, c_tp, c_label, c_path in CLOUDFLARE_CDN_CLEANIP_PRESETS:
+                        c_title = f"MHPanel - {tag_prefix} {c_label} ({username})"
+                        c_uri = _build_cleanip_share_uri(
+                            c_proto, c_tp, uid, pwd, cip, cf_domain, c_path, c_title, anti_query=anti_query
+                        )
+                        cloud_uris.append({
+                            "name": c_title,
+                            "uri": c_uri,
+                            "type": f"{c_label} ({op_name})",
+                            "operator": op_code,
+                            "server": cip,
+                            "port": 443,
+                            "sni": cf_domain
+                        })
         elif has_real_cf_domain:
             raw_clean_ips = sb_clean_cfg.get("clean_ips") or ["104.18.119.142"]
             raw_anti_query = ""
@@ -3574,24 +3610,19 @@ def generate_snispoof_sub_uris(username, password, u_uuid, domain, pub_ip):
             except Exception:
                 pass
             for cip in raw_clean_ips:
-                vless_title = f"MHPanel - [Clean IP {cip}] VLESS-WS ({username})"
-                cloud_uris.append({
-                    "name": vless_title,
-                    "uri": f"vless://{uid}@{cip}:443?security=tls&sni={cf_domain}&type=ws&host={cf_domain}&path=%2Fvless-ws{raw_anti_query}#{vless_title}",
-                    "type": "VLESS-WS",
-                    "server": cip,
-                    "port": 443,
-                    "sni": cf_domain
-                })
-                trojan_title = f"MHPanel - [Clean IP {cip}] Trojan-WS ({username})"
-                cloud_uris.append({
-                    "name": trojan_title,
-                    "uri": f"trojan://{pwd}@{cip}:443?security=tls&sni={cf_domain}&type=ws&host={cf_domain}&path=%2Ftrojan-ws{raw_anti_query}#{trojan_title}",
-                    "type": "Trojan-WS",
-                    "server": cip,
-                    "port": 443,
-                    "sni": cf_domain
-                })
+                for c_proto, c_tp, c_label, c_path in CLOUDFLARE_CDN_CLEANIP_PRESETS:
+                    c_title = f"MHPanel - [Clean IP {cip}] {c_label} ({username})"
+                    c_uri = _build_cleanip_share_uri(
+                        c_proto, c_tp, uid, pwd, cip, cf_domain, c_path, c_title, anti_query=raw_anti_query
+                    )
+                    cloud_uris.append({
+                        "name": c_title,
+                        "uri": c_uri,
+                        "type": c_label,
+                        "server": cip,
+                        "port": 443,
+                        "sni": cf_domain
+                    })
 
         # 2. Fragment / SNI Spoofing Local Relay Mode URIs
         # SNI must strictly be the real panel / server domain or IP (NOT fake!),
@@ -30782,6 +30813,7 @@ def build_default_singbox_full_suite(options=None):
     opts = options if isinstance(options, dict) else {}
     include_antifilter = bool(opts.get("include_antifilter", True))
     include_cdn_ws = bool(opts.get("include_cdn_ws", True))
+    include_direct_tls = bool(opts.get("include_direct_tls", True))
     include_legacy = bool(opts.get("include_legacy", False))
     block_iran = bool(opts.get("block_iran", True))
 
@@ -30802,7 +30834,7 @@ def build_default_singbox_full_suite(options=None):
     tuic_uuid = str(uuid.uuid4())
     vmess_uuid = str(uuid.uuid4())
 
-    valid_domain = get_valid_server_domain()
+    valid_domain = get_valid_server_domain() or (get_singbox_clean_ips_config().get("cf_domain") or "").strip()
 
     # Core inbounds that work 100% on bare IP without any domain or SSL certificate
     inbounds = []
@@ -30982,7 +31014,7 @@ def build_default_singbox_full_suite(options=None):
         domain_inbounds = []
         if include_cdn_ws:
             domain_inbounds.extend([
-                # VLESS WS TLS (Cloudflare CDN / Anti-Block)
+                # VLESS Cloudflare CDN (WS / HTTPUpgrade / gRPC / HTTP2)
                 {
                     "type": "vless",
                     "tag": "vless-ws-in",
@@ -30992,7 +31024,34 @@ def build_default_singbox_full_suite(options=None):
                     "transport": {"type": "ws", "path": "/vless-ws"},
                     "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
                 },
-                # VMess WS TLS (Cloudflare CDN / Anti-Block)
+                {
+                    "type": "vless",
+                    "tag": "vless-upgrade-tls",
+                    "listen": "::",
+                    "listen_port": 20455,
+                    "users": [{"name": "default-user", "uuid": vless_uuid}],
+                    "transport": {"type": "httpupgrade", "path": "/vless-up-tls"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "vless",
+                    "tag": "vless-grpc-tls",
+                    "listen": "::",
+                    "listen_port": 20454,
+                    "users": [{"name": "default-user", "uuid": vless_uuid}],
+                    "transport": {"type": "grpc", "service_name": "vless-grpc-tls"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "vless",
+                    "tag": "vless-http-tls",
+                    "listen": "::",
+                    "listen_port": 20467,
+                    "users": [{"name": "default-user", "uuid": vless_uuid}],
+                    "transport": {"type": "http", "path": "/vless-h2"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                # VMess Cloudflare CDN (WS / HTTPUpgrade / gRPC / HTTP2)
                 {
                     "type": "vmess",
                     "tag": "vmess-ws-tls",
@@ -31002,7 +31061,34 @@ def build_default_singbox_full_suite(options=None):
                     "transport": {"type": "ws", "path": "/vmess-ws"},
                     "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
                 },
-                # Trojan WS TLS (Cloudflare CDN / Anti-Block)
+                {
+                    "type": "vmess",
+                    "tag": "vmess-upgrade-tls",
+                    "listen": "::",
+                    "listen_port": 20459,
+                    "users": [{"name": "default-user", "uuid": vmess_uuid}],
+                    "transport": {"type": "httpupgrade", "path": "/vmess-up"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "vmess",
+                    "tag": "vmess-grpc-tls",
+                    "listen": "::",
+                    "listen_port": 20458,
+                    "users": [{"name": "default-user", "uuid": vmess_uuid}],
+                    "transport": {"type": "grpc", "service_name": "vmess-grpc"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "vmess",
+                    "tag": "vmess-http-tls",
+                    "listen": "::",
+                    "listen_port": 20468,
+                    "users": [{"name": "default-user", "uuid": vmess_uuid}],
+                    "transport": {"type": "http", "path": "/vmess-h2"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                # Trojan Cloudflare CDN (WS / HTTPUpgrade / gRPC / HTTP2)
                 {
                     "type": "trojan",
                     "tag": "trojan-ws-tls",
@@ -31010,6 +31096,33 @@ def build_default_singbox_full_suite(options=None):
                     "listen_port": 20460,
                     "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
                     "transport": {"type": "ws", "path": "/trojan-ws"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "trojan",
+                    "tag": "trojan-upgrade-tls",
+                    "listen": "::",
+                    "listen_port": 20462,
+                    "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
+                    "transport": {"type": "httpupgrade", "path": "/trojan-up"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "trojan",
+                    "tag": "trojan-grpc-tls",
+                    "listen": "::",
+                    "listen_port": 20461,
+                    "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
+                    "transport": {"type": "grpc", "service_name": "trojan-grpc"},
+                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
+                },
+                {
+                    "type": "trojan",
+                    "tag": "trojan-http-tls",
+                    "listen": "::",
+                    "listen_port": 20469,
+                    "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
+                    "transport": {"type": "http", "path": "/trojan-h2"},
                     "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
                 },
             ])
@@ -31049,26 +31162,8 @@ def build_default_singbox_full_suite(options=None):
                 },
             ])
 
-        if include_legacy:
+        if include_direct_tls:
             domain_inbounds.extend([
-                {
-                    "type": "vless",
-                    "tag": "vless-grpc-tls",
-                    "listen": "::",
-                    "listen_port": 20454,
-                    "users": [{"name": "default-user", "uuid": vless_uuid}],
-                    "transport": {"type": "grpc", "service_name": "vless-grpc-tls"},
-                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-                },
-                {
-                    "type": "vless",
-                    "tag": "vless-upgrade-tls",
-                    "listen": "::",
-                    "listen_port": 20455,
-                    "users": [{"name": "default-user", "uuid": vless_uuid}],
-                    "transport": {"type": "httpupgrade", "path": "/vless-up-tls"},
-                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-                },
                 {
                     "type": "vless",
                     "tag": "vless-tcp-tls",
@@ -31078,47 +31173,11 @@ def build_default_singbox_full_suite(options=None):
                     "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
                 },
                 {
-                    "type": "vmess",
-                    "tag": "vmess-grpc-tls",
-                    "listen": "::",
-                    "listen_port": 20458,
-                    "users": [{"name": "default-user", "uuid": vmess_uuid}],
-                    "transport": {"type": "grpc", "service_name": "vmess-grpc"},
-                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-                },
-                {
-                    "type": "vmess",
-                    "tag": "vmess-upgrade-tls",
-                    "listen": "::",
-                    "listen_port": 20459,
-                    "users": [{"name": "default-user", "uuid": vmess_uuid}],
-                    "transport": {"type": "httpupgrade", "path": "/vmess-up"},
-                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-                },
-                {
                     "type": "trojan",
                     "tag": "trojan-in",
                     "listen": "::",
                     "listen_port": 20444,
                     "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
-                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-                },
-                {
-                    "type": "trojan",
-                    "tag": "trojan-grpc-tls",
-                    "listen": "::",
-                    "listen_port": 20461,
-                    "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
-                    "transport": {"type": "grpc", "service_name": "trojan-grpc"},
-                    "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
-                },
-                {
-                    "type": "trojan",
-                    "tag": "trojan-upgrade-tls",
-                    "listen": "::",
-                    "listen_port": 20462,
-                    "users": [{"name": "default-user", "password": "TrojanPass_" + secrets.token_hex(4)}],
-                    "transport": {"type": "httpupgrade", "path": "/trojan-up"},
                     "tls": {"enabled": True, "server_name": valid_domain, "certificate_path": cert_path, "key_path": key_path}
                 },
                 {
@@ -31471,15 +31530,18 @@ def generate_singbox_share_link(inbound, host_ip, target_user=None, override_por
         "vless-ws": "VLESS-WS-TLS",
         "vless-grpc-tls": "VLESS-gRPC-TLS",
         "vless-upgrade-tls": "VLESS-HTTPUpgrade-TLS",
+        "vless-http-tls": "VLESS-HTTP2-TLS",
         "vless-tcp-tls": "VLESS-TCP-TLS",
         "vmess": "VMess-TCP",
         "vmess-ws-tls": "VMess-WS-TLS",
         "vmess-grpc-tls": "VMess-gRPC-TLS",
         "vmess-upgrade-tls": "VMess-HTTPUpgrade-TLS",
+        "vmess-http-tls": "VMess-HTTP2-TLS",
         "trojan": "Trojan-TCP-TLS",
         "trojan-ws-tls": "Trojan-WS-TLS",
         "trojan-grpc-tls": "Trojan-gRPC-TLS",
         "trojan-upgrade-tls": "Trojan-HTTPUpgrade-TLS",
+        "trojan-http-tls": "Trojan-HTTP2-TLS",
         "hysteria2": "Hysteria2-Salamander-Obfs",
         "hysteria2-standard": "Hysteria2-Standard",
         "tuic": "TUIC-v5-BBR",
@@ -31566,6 +31628,11 @@ def generate_singbox_share_link(inbound, host_ip, target_user=None, override_por
             link += f"&path={hpath}"
             if sni:
                 link += f"&host={sni}"
+        elif tp == "http":
+            h2path = inbound.get("transport", {}).get("path", "/vless-h2")
+            link += f"&path={h2path}"
+            if sni:
+                link += f"&host={sni}"
 
         if reality_enabled:
             meta = get_inbound_reality_metadata(tag)
@@ -31617,6 +31684,8 @@ def generate_singbox_share_link(inbound, host_ip, target_user=None, override_por
             v_path = inbound.get("transport", {}).get("service_name", "vmess-grpc")
         elif tp == "httpupgrade":
             v_path = inbound.get("transport", {}).get("path", "/vmess-up")
+        elif tp == "http":
+            v_path = inbound.get("transport", {}).get("path", "/vmess-h2")
 
         vmess_dict = {
             "v": "2",
@@ -31654,6 +31723,11 @@ def generate_singbox_share_link(inbound, host_ip, target_user=None, override_por
         elif tp == "httpupgrade":
             hpath = inbound.get("transport", {}).get("path", "/trojan-up")
             link += f"&path={hpath}"
+        elif tp == "http":
+            h2path = inbound.get("transport", {}).get("path", "/trojan-h2")
+            link += f"&path={h2path}"
+            if sni:
+                link += f"&host={sni}"
 
         if reality_enabled:
             pbk = reality_obj.get("public_key") or get_reality_public_key(reality_obj.get("private_key", ""))
@@ -32497,6 +32571,9 @@ def build_inbound_from_request(req, existing_inbound=None):
         path = req.get("httpupgrade_path") or existing.get("transport", {}).get("path") or "/vless-upgrade"
         inbound["transport"] = {"type": "httpupgrade", "path": path}
         if host: inbound["transport"]["host"] = host
+    elif transport_type == "http":
+        path = req.get("http_path") or req.get("ws_path") or existing.get("transport", {}).get("path") or "/vless-h2"
+        inbound["transport"] = {"type": "http", "path": path}
     else:
         inbound.pop("transport", None)
 
@@ -33020,6 +33097,7 @@ def api_singbox_inbound_details(tag):
         "ws_path": transport.get("path", "/vless-ws"),
         "grpc_service_name": transport.get("service_name", "vless-grpc"),
         "httpupgrade_path": transport.get("path", "/vless-upgrade"),
+        "http_path": transport.get("path", "/vless-h2"),
         "uuid": u0.get("uuid", ""),
         "flow": u0.get("flow", ""),
         "password": inbound.get("password") or u0.get("password", ""),
@@ -33209,10 +33287,10 @@ def build_outbound_from_request(req, existing_outbound=None):
 
         # Transport
         trans_type = req.get("transport_type") or existing.get("transport", {}).get("type") or "tcp"
-        if trans_type in ["ws", "grpc", "httpupgrade"]:
+        if trans_type in ["ws", "grpc", "httpupgrade", "http"]:
             trans = {"type": trans_type}
-            if trans_type in ["ws", "httpupgrade"]:
-                trans["path"] = req.get("ws_path") or existing.get("transport", {}).get("path") or "/"
+            if trans_type in ["ws", "httpupgrade", "http"]:
+                trans["path"] = req.get("http_path") or req.get("ws_path") or existing.get("transport", {}).get("path") or "/"
             elif trans_type == "grpc":
                 trans["service_name"] = req.get("grpc_service_name") or existing.get("transport", {}).get("service_name") or "grpc"
             outbound["transport"] = trans
@@ -34305,10 +34383,11 @@ def api_singbox_init_defaults():
         options = {
             "include_antifilter": bool(req.get("include_antifilter", True)),
             "include_cdn_ws": bool(req.get("include_cdn_ws", True)),
+            "include_direct_tls": bool(req.get("include_direct_tls", True)),
             "include_legacy": bool(req.get("include_legacy", False)),
             "block_iran": bool(req.get("block_iran", True)),
         }
-        if not any([options["include_antifilter"], options["include_cdn_ws"], options["include_legacy"]]):
+        if not any([options["include_antifilter"], options["include_cdn_ws"], options["include_direct_tls"], options["include_legacy"]]):
             return jsonify({"error": "حداقل یکی از دسته‌های اینباند را انتخاب کنید."}), 400
 
         if "enable_ech_fragment" in req:
@@ -34333,8 +34412,8 @@ def api_singbox_init_defaults():
         subprocess.run(["systemctl", "restart", SINGBOX_SERVICE_NAME], capture_output=True)
         sync_singbox_multiplexer_and_iptables()
 
-        valid_domain = get_valid_server_domain()
-        if not valid_domain and (options["include_cdn_ws"] or options["include_antifilter"]):
+        valid_domain = get_valid_server_domain() or (get_singbox_clean_ips_config().get("cf_domain") or "").strip()
+        if not valid_domain and (options["include_cdn_ws"] or options["include_direct_tls"] or options["include_antifilter"]):
             msg = (
                 "توجه: دامنه‌ای برای سرور تنظیم نشده است؛ اینباندهای نیازمند گواهی SSL (مثل WS-TLS کلودفلر، Hysteria2 و TUIC) ساخته نشدند. "
                 "اینباندهای بدون نیاز به دامنه مطابق انتخاب شما فعال شدند."
@@ -34673,7 +34752,7 @@ def get_effective_singbox_disguise():
     }
 
 def is_inbound_cdn_compatible(ib):
-    """Return True if an inbound uses a CDN-compatible transport (ws/grpc/httpupgrade) without Reality."""
+    """Return True if an inbound uses a CDN-compatible transport (ws/grpc/httpupgrade/http) without Reality."""
     if not isinstance(ib, dict):
         return False
     itype = (ib.get("type") or "").lower()
@@ -34683,7 +34762,7 @@ def is_inbound_cdn_compatible(ib):
     if (tls_obj.get("reality") or {}).get("enabled"):
         return False
     tp_type = ((ib.get("transport") or {}).get("type") or "tcp").lower()
-    return tp_type in ("ws", "grpc", "httpupgrade")
+    return tp_type in ("ws", "grpc", "httpupgrade", "http")
 
 def apply_disguise_to_outbound(ob, ib, disguise_cfg=None):
     """Apply Origin Disguise (CDN or Relay) to a Sing-box client outbound dict.
@@ -34719,6 +34798,8 @@ def apply_disguise_to_outbound(ob, ib, disguise_cfg=None):
             headers = dict(tp.get("headers") or {})
             headers["Host"] = sni_host
             tp["headers"] = headers
+        elif isinstance(tp, dict) and tp.get("type") == "http":
+            tp["host"] = [sni_host]
         return ob
 
     # Relay mode: keep all protocols and original TLS/Reality SNI, route to relay VPS
@@ -35624,7 +35705,7 @@ def create_system_backup(backup_type="full", note=""):
     filepath = os.path.join(BACKUP_DIR, filename)
 
     metadata = {
-        "version": "1.8.3",
+        "version": "1.8.4",
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "backup_type": backup_type,
         "note": note,

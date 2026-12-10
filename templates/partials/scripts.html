@@ -20068,8 +20068,8 @@ SlowDNS Pubkey: ${slowdnsKey}`;
             const res = await fetch("/api/system/check_update");
             const data = await res.json();
             if (res.ok && data.success) {
-                if (curVerEl) curVerEl.innerText = "v" + (data.current_version || "1.8.3");
-                if (latVerEl) latVerEl.innerText = "v" + (data.latest_version || "1.8.3");
+                if (curVerEl) curVerEl.innerText = "v" + (data.current_version || "1.8.4");
+                if (latVerEl) latVerEl.innerText = "v" + (data.latest_version || "1.8.4");
 
                 if (data.has_update) {
                     if (badge) badge.style.display = "inline-flex";
@@ -20103,7 +20103,7 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                         statusEl.innerHTML = `
                             <div style="color:var(--text-main); font-weight:600; display:flex; align-items:center; gap:6px;">
                                 <i data-lucide="check-circle" style="width:16px; height:16px; color:#10b981;"></i>
-                                <span>شما در حال حاضر از جدیدترین نسخه پایدار MH Panel (نسخه ${data.current_version || '1.8.3'}) استفاده می‌فرمایید.</span>
+                                <span>شما در حال حاضر از جدیدترین نسخه پایدار MH Panel (نسخه ${data.current_version || '1.8.4'}) استفاده می‌فرمایید.</span>
                             </div>
                             ${data.release_name ? `<div style="font-size:12px; color:#6366f1; margin-top:8px; font-weight:700;">آخرین ریلیز گیت‌هاب: ${data.release_name}</div>` : ''}
                             ${data.commit_message ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">آخرین کامیت: <code>${data.commit_message}</code></div>` : ''}
@@ -20112,7 +20112,7 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                                     <i data-lucide="external-link" style="width:13px; height:13px;"></i> <span>مشاهده صفحه Release در گیت‌هاب</span>
                                 </a>
                                 <a href="${data.zipball_url || '#'}" target="_blank" class="btn btn-secondary btn-sm" style="font-size:11.5px; padding:5px 12px; display:inline-flex; align-items:center; gap:5px;">
-                                    <i data-lucide="download" style="width:13px; height:13px;"></i> <span>دانلود مستقیم پکیج v${data.current_version || '1.8.3'}</span>
+                                    <i data-lucide="download" style="width:13px; height:13px;"></i> <span>دانلود مستقیم پکیج v${data.current_version || '1.8.4'}</span>
                                 </a>
                             </div>
                         `;
@@ -24198,6 +24198,7 @@ SlowDNS Pubkey: ${slowdnsKey}`;
     function updateSingboxAutoSuiteGuidance() {
         const antiFilter = !!document.getElementById("sb-auto-opt-antifilter")?.checked;
         const cdnWs = !!document.getElementById("sb-auto-opt-cdn")?.checked;
+        const directTls = !!document.getElementById("sb-auto-opt-direct-tls")?.checked;
         const echFrag = !!document.getElementById("sb-auto-opt-ech-frag")?.checked;
         const blockIr = !!document.getElementById("sb-auto-opt-block-ir")?.checked;
         const legacy = !!document.getElementById("sb-auto-opt-legacy")?.checked;
@@ -24206,7 +24207,7 @@ SlowDNS Pubkey: ${slowdnsKey}`;
         if (!box) return;
 
         const notes = [];
-        const anyInboundGroup = antiFilter || cdnWs || legacy;
+        const anyInboundGroup = antiFilter || cdnWs || directTls || legacy;
         if (!anyInboundGroup) {
             notes.push('<div style="color:#ef4444; font-weight:700;">⛔ حداقل یکی از دسته‌های کانفیگ (ضد فیلترینگ استاندارد، IP تمیز CDN یا کانفیگ‌های عادی) را انتخاب کنید.</div>');
         }
@@ -24214,7 +24215,10 @@ SlowDNS Pubkey: ${slowdnsKey}`;
             notes.push('<div style="color:#f59e0b;">⚠️ <strong>هشدار مسدودی IP:</strong> حالت CDN (IP تمیز) انتخاب نشده است. اگر IP این سرور در ایران فیلتر شود، هیچ‌کدام از پروتکل‌های مستقیم (حتی Reality، TUIC و Hysteria2) کار نخواهند کرد.</div>');
         }
         if (cdnWs && !antiFilter) {
-            notes.push('<div style="color:#3b82f6;">ℹ️ <strong>حالت تماماً CDN:</strong> فقط کانفیگ‌های پشت کلودفلر ساخته می‌شوند. در زمان فیلتر بودن IP سرور کار می‌کنند، اما سرعت آن‌ها نسبت به Reality/Hysteria2 مستقیم کمتر است و حتماً باید دامنه کلودفلر + Clean IP تنظیم شده باشد.</div>');
+            notes.push('<div style="color:#3b82f6;">ℹ️ <strong>حالت تماماً CDN:</strong> تمام پروتکل‌ها (VLESS / VMess / Trojan) با ترنزمیشن‌های سازگار با کلودفلر (WS، HTTPUpgrade، gRPC و HTTP/2) ساخته می‌شوند. در زمان فیلتر بودن IP سرور کار می‌کنند؛ حتماً باید دامنه کلودفلر + Clean IP تنظیم شده باشد.</div>');
+        }
+        if (directTls) {
+            notes.push('<div style="color:#06b6d4;">🔒 <strong>TLS مستقیم (غیر IP سفید):</strong> اینباندهای VLESS-TCP-TLS، Trojan-TCP-TLS و NaiveProxy ساخته می‌شوند (مناسب زمانی که IP سرور فیلتر نیست و سرعت TCP+TLS می‌خواهید).</div>');
         }
         if (antiFilter && cdnWs && !legacy) {
             notes.push('<div style="color:#10b981;">✅ <strong>ترکیب پیشنهادی و امن:</strong> هم سرعت بالای Reality/Hysteria2/TUIC را دارید و هم در صورت مسدود شدن IP سرور، کانال پشتیبان کلودفلر (Clean IP) فعال است؛ بدون اینکه پورت‌های ناامن باز شوند.</div>');
@@ -24242,11 +24246,12 @@ SlowDNS Pubkey: ${slowdnsKey}`;
         const payload = {
             include_antifilter: !!document.getElementById("sb-auto-opt-antifilter")?.checked,
             include_cdn_ws: !!document.getElementById("sb-auto-opt-cdn")?.checked,
+            include_direct_tls: !!document.getElementById("sb-auto-opt-direct-tls")?.checked,
             enable_ech_fragment: !!document.getElementById("sb-auto-opt-ech-frag")?.checked,
             block_iran: !!document.getElementById("sb-auto-opt-block-ir")?.checked,
             include_legacy: !!document.getElementById("sb-auto-opt-legacy")?.checked
         };
-        if (!payload.include_antifilter && !payload.include_cdn_ws && !payload.include_legacy) {
+        if (!payload.include_antifilter && !payload.include_cdn_ws && !payload.include_direct_tls && !payload.include_legacy) {
             showToast("حداقل یک دسته اینباند انتخاب کنید.", "warning");
             return;
         }
@@ -25086,9 +25091,11 @@ SlowDNS Pubkey: ${slowdnsKey}`;
         const wsBox = document.getElementById("sb-ws-fields");
         const grpcBox = document.getElementById("sb-grpc-fields");
         const httpupBox = document.getElementById("sb-httpupgrade-fields");
+        const httpBox = document.getElementById("sb-http-fields");
         if (wsBox) wsBox.style.display = (tr === "ws") ? "flex" : "none";
         if (grpcBox) grpcBox.style.display = (tr === "grpc") ? "flex" : "none";
         if (httpupBox) httpupBox.style.display = (tr === "httpupgrade") ? "flex" : "none";
+        if (httpBox) httpBox.style.display = (tr === "http") ? "flex" : "none";
     }
 
     function setSingboxDest(domain, mode) {
@@ -25203,6 +25210,8 @@ SlowDNS Pubkey: ${slowdnsKey}`;
             payload.grpc_service_name = document.getElementById("sb-grpc-service") ? document.getElementById("sb-grpc-service").value.trim() : "GunService";
         } else if (transportType === "httpupgrade") {
             payload.httpupgrade_path = document.getElementById("sb-httpupgrade-path") ? document.getElementById("sb-httpupgrade-path").value.trim() : "/vless-upgrade";
+        } else if (transportType === "http") {
+            payload.http_path = document.getElementById("sb-http-path") ? document.getElementById("sb-http-path").value.trim() : "/vless-h2";
         }
 
         // Advanced Inbound Engine Options
@@ -25301,6 +25310,9 @@ SlowDNS Pubkey: ${slowdnsKey}`;
 
             const httpupPathInput = document.getElementById("sb-edit-httpupgrade-path");
             if (httpupPathInput) httpupPathInput.value = rawTr.path || d.httpupgrade_path || "/vless-upgrade";
+
+            const httpPathInput = document.getElementById("sb-edit-http-path");
+            if (httpPathInput) httpPathInput.value = rawTr.path || d.http_path || "/vless-h2";
 
             // Render Protocol-Specific Fields
             const dynContainer = document.getElementById("sb-edit-dynamic-protocol-fields");
@@ -25691,10 +25703,12 @@ SlowDNS Pubkey: ${slowdnsKey}`;
         const wsBox = document.getElementById("sb-edit-ws-fields");
         const grpcBox = document.getElementById("sb-edit-grpc-fields");
         const httpupBox = document.getElementById("sb-edit-httpupgrade-fields");
+        const httpBox = document.getElementById("sb-edit-http-fields");
 
         if (wsBox) wsBox.style.display = (tr === "ws") ? "flex" : "none";
         if (grpcBox) grpcBox.style.display = (tr === "grpc") ? "flex" : "none";
         if (httpupBox) httpupBox.style.display = (tr === "httpupgrade") ? "flex" : "none";
+        if (httpBox) httpBox.style.display = (tr === "http") ? "flex" : "none";
 
         // If VLESS flow element exists, disable vision when transport is not tcp
         const flowEl = document.getElementById("sb-edit-user-flow");
@@ -25836,6 +25850,8 @@ SlowDNS Pubkey: ${slowdnsKey}`;
             payload.grpc_service_name = document.getElementById("sb-edit-grpc-service") ? document.getElementById("sb-edit-grpc-service").value.trim() : "vless-grpc";
         } else if (transportType === "httpupgrade") {
             payload.httpupgrade_path = document.getElementById("sb-edit-httpupgrade-path") ? document.getElementById("sb-edit-httpupgrade-path").value.trim() : "/vless-upgrade";
+        } else if (transportType === "http") {
+            payload.http_path = document.getElementById("sb-edit-http-path") ? document.getElementById("sb-edit-http-path").value.trim() : "/vless-h2";
         }
 
         // Advanced Inbound Engine Options for Edit
@@ -27026,19 +27042,26 @@ SlowDNS Pubkey: ${slowdnsKey}`;
             const sampleIp = opIps[0];
             const meta = getOperatorMeta(op.code);
 
-            const vlessLink = `vless://b3204bcf-5f1a-423c-8c14-7bbf63d2d4bc@${sampleIp}:443?security=tls&sni=${dom}&type=ws&host=${dom}&path=%2Fvless-ws#MHPanel - [${op.name}] VLESS-WS`;
-            const trojanLink = `trojan://Sb_fhatutsq@${sampleIp}:443?security=tls&sni=${dom}&type=ws&host=${dom}&path=%2Ftrojan-ws#MHPanel - [${op.name}] Trojan-WS`;
+            const samples = [
+                { label: "VLESS-WS", link: `vless://b3204bcf-5f1a-423c-8c14-7bbf63d2d4bc@${sampleIp}:443?security=tls&sni=${dom}&type=ws&host=${dom}&path=%2Fvless-ws#MHPanel - [${op.name}] VLESS-WS` },
+                { label: "VLESS-HTTPUpgrade", link: `vless://b3204bcf-5f1a-423c-8c14-7bbf63d2d4bc@${sampleIp}:443?security=tls&sni=${dom}&type=httpupgrade&host=${dom}&path=%2Fvless-up-tls#MHPanel - [${op.name}] VLESS-HTTPUpgrade` },
+                { label: "VLESS-gRPC", link: `vless://b3204bcf-5f1a-423c-8c14-7bbf63d2d4bc@${sampleIp}:443?security=tls&sni=${dom}&type=grpc&serviceName=vless-grpc-tls&mode=gun#MHPanel - [${op.name}] VLESS-gRPC` },
+                { label: "VLESS-HTTP2", link: `vless://b3204bcf-5f1a-423c-8c14-7bbf63d2d4bc@${sampleIp}:443?security=tls&sni=${dom}&type=http&host=${dom}&path=%2Fvless-h2#MHPanel - [${op.name}] VLESS-HTTP2` },
+                { label: "Trojan-WS", link: `trojan://Sb_fhatutsq@${sampleIp}:443?security=tls&sni=${dom}&type=ws&host=${dom}&path=%2Ftrojan-ws#MHPanel - [${op.name}] Trojan-WS` }
+            ];
 
-            html += `
-                <div style="background:rgba(0,0,0,0.12); padding:10px 12px; border-radius:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                    <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:ltr; font-family:'JetBrains Mono',monospace; font-size:11.5px; color:var(--text-main);">
-                        <span style="color:${meta.text}; font-weight:700;">[${meta.icon} ${escapeHtml(op.name)}]</span> ${escapeHtml(vlessLink)}
+            samples.forEach(s => {
+                html += `
+                    <div style="background:rgba(0,0,0,0.12); padding:10px 12px; border-radius:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                        <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:ltr; font-family:'JetBrains Mono',monospace; font-size:11.5px; color:var(--text-main);">
+                            <span style="color:${meta.text}; font-weight:700;">[${meta.icon} ${escapeHtml(op.name)} • ${s.label}]</span> ${escapeHtml(s.link)}
+                        </div>
+                        <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${s.link}'); showToast('کانفیگ نمونه کپی شد', 'success');" type="button" title="کپی" style="padding:4px 8px; flex-shrink:0;">
+                            <i data-lucide="copy" style="width:12px; height:12px;"></i>
+                        </button>
                     </div>
-                    <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${vlessLink}'); showToast('کانفیگ نمونه کپی شد', 'success');" type="button" title="کپی" style="padding:4px 8px; flex-shrink:0;">
-                        <i data-lucide="copy" style="width:12px; height:12px;"></i>
-                    </button>
-                </div>
-            `;
+                `;
+            });
         });
         box.innerHTML = html;
         if (window.lucide) lucide.createIcons();
