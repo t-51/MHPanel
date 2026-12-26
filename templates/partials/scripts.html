@@ -2106,15 +2106,18 @@
         }
     };
 
-    // Fetch metrics stats
+    // Fetch metrics stats (single-flight guarded to prevent overlapping request pile-ups)
     let _hiddenStatsCounter = 0;
+    let _statsFetchInFlight = false;
     async function fetchStats() {
+        if (_statsFetchInFlight) return;
         if (window._panelIsTabHidden) {
             _hiddenStatsCounter++;
-            if (_hiddenStatsCounter % 8 !== 0) return; // Throttle to ~16s when tab is hidden
+            if (_hiddenStatsCounter % 6 !== 0) return; // Throttle to ~18s when tab is hidden
         } else {
             _hiddenStatsCounter = 0;
         }
+        _statsFetchInFlight = true;
         try {
             const res = await fetch("/api/stats");
             if (!res.ok) return;
@@ -2274,6 +2277,8 @@
             }
         } catch (err) {
             console.error(err);
+        } finally {
+            _statsFetchInFlight = false;
         }
     }
 
@@ -2585,13 +2590,16 @@
 
     // Fetch all Protocols
     let _hiddenProtoCounter = 0;
+    let _protoFetchInFlight = false;
     async function fetchProtocols() {
+        if (_protoFetchInFlight) return;
         if (window._panelIsTabHidden) {
             _hiddenProtoCounter++;
-            if (_hiddenProtoCounter % 5 !== 0) return; // Throttle to ~30s when tab is hidden
+            if (_hiddenProtoCounter % 5 !== 0) return; // Throttle to ~60s when tab is hidden
         } else {
             _hiddenProtoCounter = 0;
         }
+        _protoFetchInFlight = true;
         try {
             const res = await fetch("/api/protocols");
             if (!res.ok) return;
@@ -2605,6 +2613,8 @@
             renderProtocolsCards();
         } catch (err) {
             console.error("fetchProtocols error:", err);
+        } finally {
+            _protoFetchInFlight = false;
         }
     }
 
@@ -11492,25 +11502,32 @@
     // Initialize Panel
     if (logoutBtn) {
         initCharts();
-        fetchStats();
-        fetchProtocols();
-        fetchRadiusConfig();
-        fetchWireGuardClients();
-        fetchMtprotoInstances();
-        fetchSSLStatus();
-        fetchServers();
-        checkOvpnAddonStatus();
-        
-        // Initialize ports and terminal
-        fetchListeningPorts();
-        initTerminal();
-        
-        // Initialize language and primary domain
         const savedLang = localStorage.getItem("panel_language") || "fa";
         applyLanguage(savedLang);
+        initTerminal();
+
+        // Critical overview metrics immediately; stagger secondary background calls to prevent 12-request CPU spikes on 1-core VPS
+        fetchStats();
+        fetchProtocols();
         fetchSystemDomain();
         refreshTwoFactorStatus();
-        checkPanelUpdate(true);
+
+        setTimeout(() => {
+            fetchRadiusConfig();
+            fetchWireGuardClients();
+            fetchServers();
+        }, 250);
+
+        setTimeout(() => {
+            fetchSSLStatus();
+            fetchMtprotoInstances();
+            checkOvpnAddonStatus();
+            fetchListeningPorts();
+        }, 550);
+
+        setTimeout(() => {
+            checkPanelUpdate(true);
+        }, 950);
 
         // Load active tab and URL parameters
         const urlParams = new URLSearchParams(window.location.search);
@@ -11531,10 +11548,10 @@
         if (!urlParams.get("no_poll")) {
             setInterval(() => {
                 if (!document.hidden) fetchStats();
-            }, 2000);
+            }, 3000);
             setInterval(() => {
                 if (!document.hidden) fetchProtocols();
-            }, 10000);
+            }, 12000);
 
             document.addEventListener("visibilitychange", () => {
                 if (document.hidden) {
@@ -20068,8 +20085,8 @@ SlowDNS Pubkey: ${slowdnsKey}`;
             const res = await fetch("/api/system/check_update");
             const data = await res.json();
             if (res.ok && data.success) {
-                if (curVerEl) curVerEl.innerText = "v" + (data.current_version || "1.8.4");
-                if (latVerEl) latVerEl.innerText = "v" + (data.latest_version || "1.8.4");
+                if (curVerEl) curVerEl.innerText = "v" + (data.current_version || "1.8.5");
+                if (latVerEl) latVerEl.innerText = "v" + (data.latest_version || "1.8.5");
 
                 if (data.has_update) {
                     if (badge) badge.style.display = "inline-flex";
@@ -20103,7 +20120,7 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                         statusEl.innerHTML = `
                             <div style="color:var(--text-main); font-weight:600; display:flex; align-items:center; gap:6px;">
                                 <i data-lucide="check-circle" style="width:16px; height:16px; color:#10b981;"></i>
-                                <span>شما در حال حاضر از جدیدترین نسخه پایدار MH Panel (نسخه ${data.current_version || '1.8.4'}) استفاده می‌فرمایید.</span>
+                                <span>شما در حال حاضر از جدیدترین نسخه پایدار MH Panel (نسخه ${data.current_version || '1.8.5'}) استفاده می‌فرمایید.</span>
                             </div>
                             ${data.release_name ? `<div style="font-size:12px; color:#6366f1; margin-top:8px; font-weight:700;">آخرین ریلیز گیت‌هاب: ${data.release_name}</div>` : ''}
                             ${data.commit_message ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">آخرین کامیت: <code>${data.commit_message}</code></div>` : ''}
@@ -20112,7 +20129,7 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                                     <i data-lucide="external-link" style="width:13px; height:13px;"></i> <span>مشاهده صفحه Release در گیت‌هاب</span>
                                 </a>
                                 <a href="${data.zipball_url || '#'}" target="_blank" class="btn btn-secondary btn-sm" style="font-size:11.5px; padding:5px 12px; display:inline-flex; align-items:center; gap:5px;">
-                                    <i data-lucide="download" style="width:13px; height:13px;"></i> <span>دانلود مستقیم پکیج v${data.current_version || '1.8.4'}</span>
+                                    <i data-lucide="download" style="width:13px; height:13px;"></i> <span>دانلود مستقیم پکیج v${data.current_version || '1.8.5'}</span>
                                 </a>
                             </div>
                         `;
@@ -28657,6 +28674,11 @@ SlowDNS Pubkey: ${slowdnsKey}`;
                 dlJsonA.href = data.sub_json_url ? `${data.sub_json_url}?download=1` : "#";
                 dlJsonA.download = `MHPanel-${username}-SingBox.json`;
             }
+            const dlTxtA = document.getElementById("sb-user-dl-configs-txt");
+            if (dlTxtA) {
+                dlTxtA.href = data.sub_txt_url ? `${data.sub_txt_url}?download=1` : "#";
+                dlTxtA.download = `MHPanel-${username}-configs.txt`;
+            }
 
             if (cfgs.length === 0 && !data.sub_b64_url) {
                 if (sel) sel.innerHTML = `<option value="">هیچ کانفیگ فعالی برای این کاربر یافت نشد</option>`;
@@ -28707,6 +28729,11 @@ SlowDNS Pubkey: ${slowdnsKey}`;
         if (sbUrlInp) sbUrlInp.value = baseJsonUrl ? (baseJsonUrl + paramStr) : "";
         const subInp = document.getElementById("sb-user-sub-url-input");
         if (subInp) subInp.value = baseB64Url ? (baseB64Url + paramStr) : "";
+        const baseTxtUrl = currentSingboxUserLinksData.sub_txt_url || "";
+        const dlTxtA = document.getElementById("sb-user-dl-configs-txt");
+        if (dlTxtA && baseTxtUrl) {
+            dlTxtA.href = paramStr ? `${baseTxtUrl}${paramStr}&download=1` : `${baseTxtUrl}?download=1`;
+        }
 
         const sel = document.getElementById("sb-user-links-proto-select");
         if (!sel) return;
@@ -28779,6 +28806,38 @@ SlowDNS Pubkey: ${slowdnsKey}`;
         if (uriInp) uriInp.value = cfg.share_link || "";
 
         renderQrCodeHelper("sb-user-qr-canvas-container", cfg.share_link || "");
+    }
+
+    async function copySingboxUserAllConfigsTxt() {
+        if (!currentSingboxUserLinksData) {
+            showToast("اطلاعات کانفیگ کاربر بارگذاری نشده است.", "warning");
+            return;
+        }
+        const paramStr = (currentSingboxSelectedOperator === "all") ? "" : (currentSingboxSelectedOperator === "ech" ? "?ech=1" : `?operator=${currentSingboxSelectedOperator}`);
+        const txtUrl = currentSingboxUserLinksData.sub_txt_url ? (currentSingboxUserLinksData.sub_txt_url + paramStr) : "";
+        try {
+            let text = "";
+            if (txtUrl) {
+                toggleLoading(true, "در حال دریافت تمام کانفیگ‌ها...");
+                const res = await fetch(txtUrl);
+                if (res.ok) text = (await res.text()).trim();
+                toggleLoading(false);
+            }
+            if (!text) {
+                const allCfgs = [...(currentSingboxUserLinksData.configs || []), ...(currentSingboxUserLinksData.anti_dpi_configs || [])];
+                text = allCfgs.map(c => c.share_link).filter(Boolean).join("\n");
+            }
+            if (!text) {
+                showToast("هیچ کانفیگی برای کپی یافت نشد.", "warning");
+                return;
+            }
+            await navigator.clipboard.writeText(text);
+            const count = text.split("\n").filter(Boolean).length;
+            showToast(`${count} کانفیگ در کلیپ‌بورد کپی شد (آماده Import در v2rayNG).`, "success");
+        } catch (e) {
+            toggleLoading(false);
+            showToast("خطا در کپی کانفیگ‌ها در کلیپ‌بورد", "error");
+        }
     }
 
     async function copySingboxUserJsonConfig() {

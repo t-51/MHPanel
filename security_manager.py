@@ -651,10 +651,10 @@ def scan_and_enforce_abuse():
     vpn_ip_map = _build_vpn_ip_map()
     if vpn_ip_map:
         try:
-            jr = subprocess.run(["journalctl", "-k", "-n", "120", "--no-pager"], capture_output=True, text=True, timeout=3)
+            jr = subprocess.run(["journalctl", "-k", "--since", "90 seconds ago", "--no-pager"], capture_output=True, text=True, timeout=3)
             log_lines = jr.stdout.splitlines() if jr.returncode == 0 else []
             if not log_lines:
-                dm = subprocess.run(["dmesg", "--since", "5 minutes ago"], capture_output=True, text=True, timeout=2)
+                dm = subprocess.run(["dmesg", "--since", "2 minutes ago"], capture_output=True, text=True, timeout=2)
                 log_lines = dm.stdout.splitlines() if dm.returncode == 0 else []
             for ln in log_lines:
                 if "MHPANEL_ABUSE:" not in ln:
@@ -673,26 +673,49 @@ def scan_and_enforce_abuse():
         except Exception:
             pass
 
-    # 3. SSH outbound abuse detection via ss -tnp (matching sshd: <user> or UID)
+    # 3. SSH outbound abuse detection via ss -tnpe (matching UID directly in Python without spawning ps per socket)
     try:
+        import pwd
         ssh_file = os.path.join(MHPANEL_ROOT, "ssh_users.json")
         ssh_users = set()
         if os.path.exists(ssh_file):
             with open(ssh_file, "r", encoding="utf-8") as f:
                 ssh_users = set(json.load(f).keys())
         if ssh_users:
-            ss_res = subprocess.run(["ss", "-tnp", "state", "established"], capture_output=True, text=True, timeout=3)
-            if ss_res.returncode == 0:
+            ss_res = subprocess.run(["ss", "-tnpe", "state", "established"], capture_output=True, text=True, timeout=3)
+            if ss_res.returncode == 0 and ss_res.stdout:
+                uid_cache = {}
                 for ln in ss_res.stdout.splitlines():
+                    matched_port = None
                     for p in ABUSE_ALL_PORTS:
                         if f":{p} " in ln or f":{p}\t" in ln:
-                            mpid = re.search(r"pid=(\d+)", ln)
-                            if mpid:
-                                ps_res = subprocess.run(["ps", "-o", "user=", "-p", mpid.group(1)], capture_output=True, text=True, timeout=1)
-                                u_owner = ps_res.stdout.strip()
-                                if u_owner in ssh_users:
-                                    reason = ABUSE_PORT_LABELS.get(p, f"Abuse Port {p}")
-                                    detected.append(("ssh", u_owner, reason, f"Outbound:{p}"))
+                            matched_port = p
+                            break
+                    if matched_port is None:
+                        continue
+                    u_owner = None
+                    muid = re.search(r"\buid:(\d+)\b", ln)
+                    if muid:
+                        uid_int = int(muid.group(1))
+                        if uid_int not in uid_cache:
+                            try:
+                                uid_cache[uid_int] = pwd.getpwuid(uid_int).pw_name
+                            except Exception:
+                                uid_cache[uid_int] = ""
+                        u_owner = uid_cache[uid_int]
+                    else:
+                        mpid = re.search(r"pid=(\d+)", ln)
+                        if mpid:
+                            try:
+                                st = os.stat(f"/proc/{mpid.group(1)}")
+                                if st.st_uid not in uid_cache:
+                                    uid_cache[st.st_uid] = pwd.getpwuid(st.st_uid).pw_name
+                                u_owner = uid_cache[st.st_uid]
+                            except Exception:
+                                pass
+                    if u_owner and u_owner in ssh_users:
+                        reason = ABUSE_PORT_LABELS.get(matched_port, f"Abuse Port {matched_port}")
+                        detected.append(("ssh", u_owner, reason, f"Outbound:{matched_port}"))
     except Exception:
         pass
 
@@ -758,11 +781,20 @@ def resolve_abuse_report(report_id, action="unsuspend", actor="admin"):
 # Security Audit, Firewall Status & Reports
 # =========================================================================
 
+_security_audit_cache = {"timestamp": 0.0, "key": None, "data": None}
+
+
 def get_security_audit_report(totp_enabled=False, panel_path="", listening_ports_count=0):
+    import time
     sec_cfg = get_security_settings()
     ip_rules = load_ip_rules()
     admins = load_panel_admins()
     p2p_on = bool(sec_cfg.get("p2p_block_enabled"))
+
+    now = time.time()
+    cache_key = (bool(totp_enabled), str(panel_path), int(listening_ports_count), p2p_on, len(ip_rules), len(admins))
+    if _security_audit_cache["data"] is not None and _security_audit_cache["key"] == cache_key and (now - _security_audit_cache["timestamp"] < 20.0):
+        return _security_audit_cache["data"]
 
     # Inspect iptables counters
     ipt_input_count = 0
@@ -821,7 +853,7 @@ def get_security_audit_report(totp_enabled=False, panel_path="", listening_ports
         })
 
     score = max(0, min(100, score))
-    return {
+    report_data = {
         "score": score,
         "totp_enabled": bool(totp_enabled),
         "secret_path_enabled": bool(panel_path),
@@ -837,6 +869,10 @@ def get_security_audit_report(totp_enabled=False, panel_path="", listening_ports
         "issues": issues,
         "events": get_security_events(50)
     }
+    _security_audit_cache["timestamp"] = now
+    _security_audit_cache["key"] = cache_key
+    _security_audit_cache["data"] = report_data
+    return report_data
 
 
 # =========================================================================

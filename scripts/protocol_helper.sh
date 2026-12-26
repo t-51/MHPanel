@@ -1042,7 +1042,7 @@ install_ikev2() {
 
     cat > /etc/ipsec.conf <<EOF
 config setup
-    charondebug="ike 2, knl 1, cfg 1, enc 1"
+    charondebug="ike 0, knl 0, cfg 0, enc 0, net 0"
     uniqueids=no
 
 conn %default
@@ -1090,7 +1090,7 @@ EOF
     fi
     chmod 600 /etc/ipsec.secrets
 
-    # Configure FreeRADIUS EAP plugin for charon
+    # Configure FreeRADIUS EAP plugin & disable CPU-heavy promiscuous plugins (forecast/farp) for charon
     mkdir -p /etc/strongswan.d/charon
     cat > /etc/strongswan.d/charon/eap-radius.conf <<EOF
 eap-radius {
@@ -1101,6 +1101,40 @@ eap-radius {
             secret = testing123
             auth_port = 1812
             acct_port = 1813
+        }
+    }
+}
+EOF
+
+    cat > /etc/strongswan.d/zz-mhpanel-tuning.conf <<EOF
+charon {
+    threads = 6
+    dos_protection = yes
+    cookie_threshold = 10
+    block_threshold = 5
+    init_limit_half_open = 30
+    retransmit_tries = 3
+    plugins {
+        forecast {
+            load = no
+        }
+        farp {
+            load = no
+        }
+        dhcp {
+            load = no
+        }
+        ldap {
+            load = no
+        }
+        pkcs11 {
+            load = no
+        }
+        tpm {
+            load = no
+        }
+        test-vectors {
+            load = no
         }
     }
 }

@@ -257,7 +257,7 @@ else:
     VPN_CERT_DIR = "/etc/vpn-ca"
     PANEL_SSL_DIR = "/etc/vpnpanel/ssl"
 
-PANEL_VERSION = "1.8.4"
+PANEL_VERSION = "1.8.5"
 GITHUB_REPO = "t-51/MHPanel"
 TOTP_CONFIG_FILE = "/www/wwwroot/mhpanel/totp_config.json"
 SUB_SETTINGS_FILE = "/www/wwwroot/mhpanel/sub_settings.json"
@@ -444,51 +444,194 @@ def get_batch_port_connections():
     _batch_port_conns_cache = {"timestamp": now, "ports": port_counts}
     return port_counts
 
+# --- Unified Systemd & Network Interface Fast Caches (Zero Per-Protocol Subprocess Spikes) ---
+_systemd_batch_lock = threading.Lock()
+_systemd_batch_cache = {"timestamp": 0.0, "active": {}, "traffic": {}}
+_proto_installed_cache = {"timestamp": 0.0, "map": {}}
+_proto_port_cache = {"timestamp": 0.0, "map": {}}
+
+_MASTER_SYSTEMD_UNITS = [
+    "ssh.service", "sshd.service", "ssh-vpn.service",
+    "openvpn-server@server.service", "openvpn@server.service",
+    "openvpn-server@server-tcp.service", "openvpn@server-tcp.service",
+    "udpspeeder-openvpn.service", "ocserv.service",
+    "strongswan-starter.service", "strongswan.service", "strongswan-swanctl.service", "ipsec.service",
+    "vpnserver.service", "sstpd.service", "pptpd.service", "mhpanel-pptp.service",
+    "xl2tpd.service", "wg-quick@wg0.service", "awg-quick@awg0.service",
+    "badvpn.service", "videocall.service", "haproxy.service", "fail2ban.service",
+    "httpd.service", "apache2.service", "nginx.service", "freeradius.service", "radiusd.service",
+    "mhpanel-singbox.service", "sing-box.service",
+    "mhpanel-dnstt.service", "dnstt-server.service",
+    "mhpanel-vaydns.service", "mhpanel-slipstream.service",
+    "mhpanel-noizdns.service", "mhpanel-masterdnsvpn.service",
+    "mhpanel-hysteria2.service", "mhpanel-trojan.service", "mhpanel-tuic.service",
+    "mhpanel-shadowsocks.service", "mhpanel-naiveproxy.service", "mhpanel-stuntls.service",
+    "mhpanel-snispoof.service", "mhpanel-tor.service", "tor.service",
+    "mhpanel-http-proxy.service", "mhpanel-socks-proxy.service",
+    "mhpanel-gas-tunnel.service", "mhpanel-amnezia-warp.service",
+    "mhpanel-mtproto@*.service", "mhpanel-mtproto.service",
+]
+
+
+def invalidate_protocol_meta_cache():
+    _proto_installed_cache["timestamp"] = 0.0
+    _proto_port_cache["timestamp"] = 0.0
+    _systemd_batch_cache["timestamp"] = 0.0
+
+
+def _count_up_tunnel_interfaces():
+    """Pure-Python /sys/class/net tunnel check (0.02ms, zero subprocesses)."""
+    prefixes = ("gre", "ipip", "vxlan", "mhtun", "sit", "tap", "tun", "eoip", "geneve", "wg_tun")
+    excluded = {"tunl0", "sit0", "gre0", "gretap0", "erspan0", "ip6tnl0"}
+    up_count = 0
+    try:
+        for iface in os.listdir("/sys/class/net"):
+            if iface in excluded or not any(iface.startswith(p) for p in prefixes):
+                continue
+            try:
+                with open(f"/sys/class/net/{iface}/flags", "r") as ff:
+                    flags = int(ff.read().strip(), 16)
+                if flags & 0x1:  # IFF_UP
+                    up_count += 1
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return up_count
+
+
+_TRAFFIC_DAEMON_UNITS = {
+    "mhpanel-singbox.service", "mhpanel-dnstt.service", "mhpanel-vaydns.service",
+    "mhpanel-slipstream.service", "mhpanel-noizdns.service", "mhpanel-masterdnsvpn.service",
+    "mhpanel-hysteria2.service", "mhpanel-trojan.service", "mhpanel-tuic.service",
+    "mhpanel-shadowsocks.service", "mhpanel-naiveproxy.service", "mhpanel-stuntls.service",
+    "mhpanel-snispoof.service", "mhpanel-tor.service", "mhpanel-http-proxy.service",
+    "mhpanel-socks-proxy.service", "pptpd.service", "vpnserver.service",
+}
+
+
+def get_batch_systemd_states_and_traffic(extra_units=None, force=False):
+    """
+    Ultra-low-CPU systemd state & IPAccounting batch collector (~12ms total, zero non-existent unit probes):
+    1) `systemctl list-units --type=service --state=active` lists ALL active services on the OS in ~5ms.
+    2) `systemctl show` queries IPAccounting bytes ONLY for the 1-4 actually active VPN daemon units (~6ms).
+    """
+    now = time.time()
+    if not force and _systemd_batch_cache["timestamp"] > 0 and (now - _systemd_batch_cache["timestamp"] < 10.0):
+        return _systemd_batch_cache["active"], _systemd_batch_cache["traffic"]
+
+    with _systemd_batch_lock:
+        now = time.time()
+        if not force and _systemd_batch_cache["timestamp"] > 0 and (now - _systemd_batch_cache["timestamp"] < 10.0):
+            return _systemd_batch_cache["active"], _systemd_batch_cache["traffic"]
+
+        active_map = {}
+        traffic_map = {}
+        active_traffic_targets = []
+
+        try:
+            lu = subprocess.run(
+                ["systemctl", "list-units", "--type=service", "--state=active", "--no-legend", "--plain", "--no-pager"],
+                capture_output=True, text=True, timeout=2.0
+            )
+            for line in (lu.stdout or "").splitlines():
+                parts = line.split()
+                if not parts:
+                    continue
+                u_full = parts[0].strip()
+                if not u_full.endswith(".service"):
+                    continue
+                u_short = u_full[:-8]
+                active_map[u_full] = True
+                active_map[u_short] = True
+                if u_full in _TRAFFIC_DAEMON_UNITS or "mtproto" in u_full or "teleproxy" in u_full or "mtg" in u_full:
+                    active_traffic_targets.append(u_full)
+
+            # Common distro alias normalization
+            if active_map.get("ssh"):
+                active_map["sshd"] = True
+                active_map["sshd.service"] = True
+            elif active_map.get("sshd"):
+                active_map["ssh"] = True
+                active_map["ssh.service"] = True
+            if active_map.get("strongswan-starter") or active_map.get("strongswan-swanctl"):
+                active_map["strongswan"] = True
+                active_map["strongswan.service"] = True
+        except Exception:
+            pass
+
+        if active_traffic_targets:
+            try:
+                cmd = ["systemctl", "show"] + active_traffic_targets + ["-p", "Id,IPIngressBytes,IPEgressBytes"]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
+                current = {}
+                for line in (res.stdout or "").splitlines() + [""]:
+                    line = line.strip()
+                    if not line:
+                        if "Id" in current:
+                            s_id = current["Id"]
+                            rx_raw = str(current.get("IPIngressBytes", ""))
+                            tx_raw = str(current.get("IPEgressBytes", ""))
+                            rx = int(rx_raw) if rx_raw.isdigit() else 0
+                            tx = int(tx_raw) if tx_raw.isdigit() else 0
+                            traffic_map[s_id] = (rx, tx)
+                        current = {}
+                    elif "=" in line:
+                        k, v = line.split("=", 1)
+                        current[k] = v
+            except Exception:
+                pass
+
+        _systemd_batch_cache["timestamp"] = time.time()
+        _systemd_batch_cache["active"] = active_map
+        _systemd_batch_cache["traffic"] = traffic_map
+        return active_map, traffic_map
+
+
 def get_connection_count(protocol):
     global _proto_conns_cache
     now = time.time()
     cached = _proto_conns_cache.get(protocol)
-    if cached and (now - cached.get("timestamp", 0) < 8.0):
+    if cached and (now - cached.get("timestamp", 0) < 10.0):
         return cached.get("count", 0)
 
     count = 0
     try:
         if protocol == "singbox":
-            # Return live online connections tracked in memory from singbox_client_tracker (0ms, no API call)
             count = _sb_last_tracker_stats.get("total_online_connections", 0)
         elif protocol == "wireguard":
-            # Count peers with handshakes in the last 2 minutes (120s)
-            res = subprocess.run("wg show wg0 latest-handshakes", shell=True, capture_output=True, text=True, timeout=2.0)
-            curr_time = time.time()
-            for line in res.stdout.strip().split('\n'):
-                parts = line.split()
-                if len(parts) >= 2:
-                    ts = int(parts[1])
-                    if ts > 0 and (curr_time - ts) < 120:
-                        count += 1
+            if os.path.exists("/sys/class/net/wg0") and os.path.exists("/www/wwwroot/mhpanel/wg_users.json") and os.path.getsize("/www/wwwroot/mhpanel/wg_users.json") > 5:
+                res = subprocess.run(["wg", "show", "wg0", "latest-handshakes"], capture_output=True, text=True, timeout=1.5)
+                curr_time = time.time()
+                for line in res.stdout.strip().split('\n'):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        ts = int(parts[1])
+                        if ts > 0 and (curr_time - ts) < 120:
+                            count += 1
         elif protocol == "amneziawg":
-            res = subprocess.run("awg show awg0 latest-handshakes", shell=True, capture_output=True, text=True, timeout=2.0)
-            curr_time = time.time()
-            for line in res.stdout.strip().split('\n'):
-                parts = line.split()
-                if len(parts) >= 2:
-                    ts = int(parts[1])
-                    if ts > 0 and (curr_time - ts) < 120:
-                        count += 1
+            if os.path.exists("/sys/class/net/awg0") and os.path.exists("/www/wwwroot/mhpanel/awg_users.json") and os.path.getsize("/www/wwwroot/mhpanel/awg_users.json") > 5:
+                res = subprocess.run(["awg", "show", "awg0", "latest-handshakes"], capture_output=True, text=True, timeout=1.5)
+                curr_time = time.time()
+                for line in res.stdout.strip().split('\n'):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        ts = int(parts[1])
+                        if ts > 0 and (curr_time - ts) < 120:
+                            count += 1
         elif protocol == "ocserv":
-            res = subprocess.run("occtl show users | grep -v 'Unique ID' | grep -v '^$' | wc -l", shell=True, capture_output=True, text=True, timeout=2.0)
-            count = max(0, int(res.stdout.strip()) - 1)
+            if get_protocol_active("ocserv"):
+                res = subprocess.run(["occtl", "-j", "show", "users"], capture_output=True, text=True, timeout=1.5)
+                if res.returncode == 0 and res.stdout.strip():
+                    count = len(json.loads(res.stdout))
         elif protocol == "ikev2":
-            res = subprocess.run("ipsec status 2>/dev/null | grep -o '[0-9]\\+ up' | awk '{print $1}'", shell=True, capture_output=True, text=True, timeout=2.0)
-            try:
-                count = int(res.stdout.strip())
-            except Exception:
-                count = 0
+            if get_protocol_active("ikev2") and os.path.exists("/www/wwwroot/mhpanel/ikev2_users.json") and os.path.getsize("/www/wwwroot/mhpanel/ikev2_users.json") > 5:
+                res = subprocess.run(["ipsec", "status"], capture_output=True, text=True, timeout=1.5)
+                m = re.search(r"(\d+)\s+up", res.stdout or "")
+                count = int(m.group(1)) if m else 0
         elif protocol == "tunnels":
-            res = subprocess.run("ip -br link | grep -E '(gre|ipip|vxlan|mhtun|sit|tap|tun)' | grep -i UP | wc -l", shell=True, capture_output=True, text=True, timeout=2.0)
-            count = int(res.stdout.strip())
+            count = _count_up_tunnel_interfaces()
         else:
-            # All port-based protocols: instant lookup from batch socket cache! Zero extra subprocess!
             port = get_active_port(protocol)
             if port:
                 try:
@@ -580,10 +723,43 @@ def is_ip_address(val: str) -> bool:
     except Exception:
         return False
 
+HAPROXY_COMBINED_PEM = "/etc/haproxy/mhpanel_tls.pem"
+
+
+def ensure_haproxy_panel_pem():
+    """Maintain combined cert+key PEM at /etc/haproxy/mhpanel_tls.pem for C-native HAProxy TLS offloading."""
+    try:
+        if not (os.path.exists(PANEL_CERT) and os.path.exists(PANEL_KEY)):
+            return False
+        with open(PANEL_CERT, "r", encoding="utf-8", errors="ignore") as fc:
+            crt_txt = fc.read().strip()
+        with open(PANEL_KEY, "r", encoding="utf-8", errors="ignore") as fk:
+            key_txt = fk.read().strip()
+        if "BEGIN CERTIFICATE" not in crt_txt or "PRIVATE KEY" not in key_txt:
+            return False
+        combined = f"{crt_txt}\n{key_txt}\n"
+        os.makedirs("/etc/haproxy", exist_ok=True)
+        old = ""
+        if os.path.exists(HAPROXY_COMBINED_PEM):
+            try:
+                with open(HAPROXY_COMBINED_PEM, "r", encoding="utf-8", errors="ignore") as fo:
+                    old = fo.read()
+            except Exception:
+                old = ""
+        if old != combined:
+            with open(HAPROXY_COMBINED_PEM, "w", encoding="utf-8") as fw:
+                fw.write(combined)
+            os.chmod(HAPROXY_COMBINED_PEM, 0o600)
+        return True
+    except Exception:
+        return False
+
+
 def ensure_panel_certificate():
     os.makedirs(PANEL_SSL_DIR, exist_ok=True)
     os.chmod(PANEL_SSL_DIR, 0o700)
     if os.path.exists(PANEL_CERT) and os.path.exists(PANEL_KEY):
+        ensure_haproxy_panel_pem()
         return
     subprocess.run([
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
@@ -592,27 +768,25 @@ def ensure_panel_certificate():
     ], check=True, capture_output=True, text=True, timeout=30)
     os.chmod(PANEL_KEY, 0o600)
     os.chmod(PANEL_CERT, 0o644)
+    ensure_haproxy_panel_pem()
+
 
 def get_protocol_active(protocol):
     if protocol == "tunnels":
-        try:
-            res = subprocess.run("ip -br link | grep -E '(gre|ipip|vxlan|mhtun|sit|tap|tun)' | grep -i UP | wc -l", shell=True, capture_output=True, text=True, timeout=3)
-            return int(res.stdout.strip()) > 0
-        except Exception:
-            return False
+        return _count_up_tunnel_interfaces() > 0
     services = get_service_names(protocol)
     if not services:
         return False
-    # Auxiliary services should not make the main protocol look stopped.
     primary_services = {
         "wireguard": ["wg-quick@wg0"],
         "amneziawg": ["awg-quick@awg0"],
         "l2tp": ["xl2tpd"],
     }
     services = primary_services.get(protocol, services)
+    active_map, _ = get_batch_systemd_states_and_traffic(extra_units=services)
     for service in services:
-        res = subprocess.run(["systemctl", "is-active", service], capture_output=True, text=True, timeout=5)
-        if res.stdout.strip().splitlines()[-1:] == ["active"]:
+        s_key = service if service in active_map else f"{service}.service"
+        if active_map.get(s_key, False):
             return True
     return False
 
@@ -671,6 +845,8 @@ def _write_or_link_cert_pair(crt_source, key_source, cert_path, key_path):
 def apply_certificates(crt_source, key_source):
     # HTTPS panel certificate is independent from VPN CA/server certificates.
     _write_or_link_cert_pair(crt_source, key_source, PANEL_CERT, PANEL_KEY)
+    if ensure_haproxy_panel_pem() and os.path.exists("/usr/sbin/haproxy"):
+        subprocess.run(["systemctl", "reload", "haproxy"], capture_output=True)
 
 
 def apply_vpn_server_certificates(crt_source, key_source):
@@ -696,6 +872,18 @@ def run_helper(action, protocol, arg3="", arg4=""):
         return False, "", str(e)
 
 def is_installed(protocol):
+    now = time.time()
+    if now - _proto_installed_cache["timestamp"] > 25.0:
+        _proto_installed_cache["map"] = {}
+        _proto_installed_cache["timestamp"] = now
+    if protocol in _proto_installed_cache["map"]:
+        return _proto_installed_cache["map"][protocol]
+    val = _is_installed_uncached(protocol)
+    _proto_installed_cache["map"][protocol] = val
+    return val
+
+
+def _is_installed_uncached(protocol):
     if protocol == "ssh":
         return os.path.exists("/etc/ssh/sshd_config") or os.path.exists("/etc/ssh/sshd_config_vpn")
     elif protocol == "openvpn":
@@ -759,6 +947,18 @@ def is_installed(protocol):
 
 
 def get_active_port(protocol):
+    now = time.time()
+    if now - _proto_port_cache["timestamp"] > 25.0:
+        _proto_port_cache["map"] = {}
+        _proto_port_cache["timestamp"] = now
+    if protocol in _proto_port_cache["map"]:
+        return _proto_port_cache["map"][protocol]
+    val = _get_active_port_uncached(protocol)
+    _proto_port_cache["map"][protocol] = val
+    return val
+
+
+def _get_active_port_uncached(protocol):
     try:
         if protocol == "ssh":
             for sp in ["/etc/ssh/sshd_config_vpn", "/etc/ssh/sshd_config"]:
@@ -1277,20 +1477,27 @@ def get_awg_traffic():
     return sync_wireguard_traffic_and_quota("amneziawg")
 
 def wg_client_tracker():
+    time.sleep(7)
     while True:
         try:
-            sync_wireguard_traffic_and_quota("wireguard")
+            wg_json = "/www/wwwroot/mhpanel/wg_users.json"
+            if os.path.exists("/sys/class/net/wg0") and os.path.exists(wg_json) and os.path.getsize(wg_json) > 5:
+                sync_wireguard_traffic_and_quota("wireguard")
         except Exception:
             pass
-        time.sleep(60)  # Optimized: was 15s → 60s to reduce CPU overhead
+        time.sleep(67)
+
 
 def awg_client_tracker():
+    time.sleep(13)
     while True:
         try:
-            sync_wireguard_traffic_and_quota("amneziawg")
+            awg_json = "/www/wwwroot/mhpanel/awg_users.json"
+            if os.path.exists("/sys/class/net/awg0") and os.path.exists(awg_json) and os.path.getsize(awg_json) > 5:
+                sync_wireguard_traffic_and_quota("amneziawg")
         except Exception:
             pass
-        time.sleep(60)  # Optimized: was 15s → 60s to reduce CPU overhead
+        time.sleep(71)
 
 # --- Panel Path & Routes ---
 PANEL_PATH_FILE = "/etc/vpnpanel/panel_path.txt"
@@ -1308,37 +1515,88 @@ def get_panel_path():
         pass
     return ""
 
-_rendered_dashboard_cache = {}  # bool(logged_in) -> (html_str, timestamp)
+_rendered_dashboard_cache = {}  # cache_key -> {"raw": bytes, "gzip": bytes}
+_templates_mtime_cache = {"checked_at": 0.0, "max_mtime": 0.0}
+
+
+def _get_templates_max_mtime():
+    now = time.time()
+    if now - _templates_mtime_cache["checked_at"] < 5.0 and _templates_mtime_cache["max_mtime"] > 0:
+        return _templates_mtime_cache["max_mtime"]
+    tpl_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
+    max_m = 0.0
+    try:
+        for root, _, files in os.walk(tpl_root):
+            for fn in files:
+                if fn.endswith((".html", ".gs")):
+                    try:
+                        m = os.path.getmtime(os.path.join(root, fn))
+                        if m > max_m:
+                            max_m = m
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    _templates_mtime_cache["checked_at"] = now
+    _templates_mtime_cache["max_mtime"] = max_m
+    return max_m
+
 
 def render_dashboard_response(logged_in):
+    import gzip
     from flask import make_response
-    now = time.time()
     admin_role = session.get("admin_role", "super") if logged_in else "guest"
     allowed_tabs = session.get("allowed_tabs") if logged_in else None
-    cache_key = (bool(logged_in), admin_role, tuple(allowed_tabs) if isinstance(allowed_tabs, list) else ())
+    user, _ = get_credentials()
+    saved_username = (session.get("admin_username") or user) if logged_in else user
+    custom_path = get_panel_path()
+    panel_port = get_panel_port()
+    api_key_val = get_api_key()
+    tpl_mtime = _get_templates_max_mtime()
+
+    cache_key = (
+        bool(logged_in),
+        admin_role,
+        tuple(allowed_tabs) if isinstance(allowed_tabs, list) else (),
+        saved_username,
+        custom_path,
+        panel_port,
+        api_key_val,
+        PANEL_VERSION,
+        tpl_mtime,
+    )
     cached = _rendered_dashboard_cache.get(cache_key)
-    if cached and (now - cached[1] < 3.0):
-        html_str = cached[0]
-    else:
-        user, _ = get_credentials()
-        custom_path = get_panel_path()
+    if cached is None:
         gas_tpls_data = get_unified_code_templates() if logged_in else {}
         html_str = render_template(
             "dashboard.html",
             logged_in=logged_in,
             error=None,
-            saved_username=session.get("admin_username") or user,
-            api_key=get_api_key(),
+            saved_username=saved_username,
+            api_key=api_key_val,
             panel_path=custom_path,
-            panel_port=get_panel_port(),
+            panel_port=panel_port,
             panel_version=PANEL_VERSION,
             gas_templates_data=gas_tpls_data,
             current_admin_role=admin_role,
             current_allowed_tabs=allowed_tabs or []
         )
-        _rendered_dashboard_cache[cache_key] = (html_str, now)
+        raw_bytes = html_str.encode("utf-8")
+        gz_bytes = gzip.compress(raw_bytes, compresslevel=1)
+        if len(_rendered_dashboard_cache) >= 8:
+            _rendered_dashboard_cache.clear()
+        cached = {"raw": raw_bytes, "gzip": gz_bytes}
+        _rendered_dashboard_cache[cache_key] = cached
 
-    resp = make_response(html_str)
+    accept_enc = (request.headers.get("Accept-Encoding") or "").lower()
+    if "gzip" in accept_enc:
+        resp = make_response(cached["gzip"])
+        resp.headers["Content-Encoding"] = "gzip"
+        resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    else:
+        resp = make_response(cached["raw"])
+        resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    resp.headers["Vary"] = "Accept-Encoding"
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     resp.headers["Pragma"] = "no-cache"
     resp.headers["Expires"] = "0"
@@ -1877,6 +2135,21 @@ SSLProxyCheckPeerExpire off
 <Location /vmess-ws>
     ProxyPass wss://127.0.0.1:20457/vmess-ws
     ProxyPassReverse wss://127.0.0.1:20457/vmess-ws
+</Location>
+
+<Location /vless-up-tls>
+    ProxyPass https://127.0.0.1:20455/vless-up-tls upgrade=websocket
+    ProxyPassReverse https://127.0.0.1:20455/vless-up-tls
+</Location>
+
+<Location /vmess-up>
+    ProxyPass https://127.0.0.1:20459/vmess-up upgrade=websocket
+    ProxyPassReverse https://127.0.0.1:20459/vmess-up
+</Location>
+
+<Location /trojan-up>
+    ProxyPass https://127.0.0.1:20462/trojan-up upgrade=websocket
+    ProxyPassReverse https://127.0.0.1:20462/trojan-up
 </Location>
 """
             with open(sb_conf_file, "w") as f:
@@ -2669,11 +2942,12 @@ CLOUDFLARE_CDN_CLEANIP_PRESETS = [
     ("vmess", "http", "VMess-HTTP2", "/vmess-h2"),
 ]
 
-def _build_cleanip_share_uri(proto, transport, uid, pwd, cip, cf_domain, path_or_svc, title, anti_query="", port=443):
+def _build_cleanip_share_uri(proto, transport, uid, pwd, cip, cf_domain, path_or_svc, title, anti_query="", port=443, fp="chrome"):
     """Build a V2Ray/Sing-box share URI for a Cloudflare CDN Clean IP."""
     from urllib.parse import quote
     proto = (proto or "").lower()
     tp = (transport or "ws").lower()
+    alpn = "h2" if tp in ("grpc", "http") else "http/1.1"
     if proto == "vmess":
         net_map = {"ws": "ws", "httpupgrade": "httpupgrade", "grpc": "grpc", "http": "h2"}
         vmess_dict = {
@@ -2690,11 +2964,13 @@ def _build_cleanip_share_uri(proto, transport, uid, pwd, cip, cf_domain, path_or
             "path": path_or_svc,
             "tls": "tls",
             "sni": cf_domain,
+            "fp": fp,
+            "alpn": alpn,
         }
         return f"vmess://{base64.b64encode(json.dumps(vmess_dict).encode()).decode()}"
 
     cred = uid if proto == "vless" else pwd
-    base = f"{proto}://{cred}@{cip}:{port}?security=tls&sni={cf_domain}&type={tp}"
+    base = f"{proto}://{cred}@{cip}:{port}?security=tls&sni={cf_domain}&fp={fp}&alpn={quote(alpn, safe=',')}&type={tp}"
     if proto == "vless":
         base += "&encryption=none"
     if tp in ("ws", "httpupgrade", "http"):
@@ -2709,6 +2985,7 @@ def _build_cleanip_singbox_outbound(proto, transport, uid, pwd, cip, cf_domain, 
     """Build a Sing-box client outbound dict for a Cloudflare CDN Clean IP."""
     proto = (proto or "").lower()
     tp = (transport or "ws").lower()
+    alpn_list = ["h2"] if tp in ("grpc", "http") else ["http/1.1"]
     ob = {
         "type": proto,
         "tag": tag,
@@ -2717,6 +2994,7 @@ def _build_cleanip_singbox_outbound(proto, transport, uid, pwd, cip, cf_domain, 
         "tls": {
             "enabled": True,
             "server_name": cf_domain,
+            "alpn": alpn_list,
             "utls": {"enabled": True, "fingerprint": "chrome"},
         },
     }
@@ -3574,6 +3852,9 @@ def generate_snispoof_sub_uris(username, password, u_uuid, domain, pub_ip):
         # Cloudflare Clean IP works on WebSocket (ws), HTTPUpgrade (httpupgrade), gRPC (grpc), and HTTP/2 (http)
         # and REQUIRES a real Cloudflare registered domain.
         cloud_uris = []
+        ad_cfg = get_anti_dpi_settings() if "get_anti_dpi_settings" in globals() else {}
+        cf_use_ech = bool(ad_cfg.get("default_ech_enabled", False))
+        cf_use_frag = bool(ad_cfg.get("default_fragment_enabled", True))
         if has_real_cf_domain and operators:
             for op in operators:
                 op_code = str(op.get("code") or "OP").upper()
@@ -3582,7 +3863,11 @@ def generate_snispoof_sub_uris(username, password, u_uuid, domain, pub_ip):
                 anti_query = ""
                 try:
                     if "build_v2ray_anti_dpi_query" in globals():
-                        anti_query = build_v2ray_anti_dpi_query(operator_code=op_code.lower(), enable_ech=True, enable_fragment=True)
+                        anti_query = build_v2ray_anti_dpi_query(
+                            operator_code=op_code.lower(),
+                            enable_ech=cf_use_ech,
+                            enable_fragment=cf_use_frag,
+                        )
                 except Exception:
                     pass
                 for idx, cip in enumerate(op_ips, 1):
@@ -3606,7 +3891,11 @@ def generate_snispoof_sub_uris(username, password, u_uuid, domain, pub_ip):
             raw_anti_query = ""
             try:
                 if "build_v2ray_anti_dpi_query" in globals():
-                    raw_anti_query = build_v2ray_anti_dpi_query(operator_code="all", enable_ech=True, enable_fragment=True)
+                    raw_anti_query = build_v2ray_anti_dpi_query(
+                        operator_code="all",
+                        enable_ech=cf_use_ech,
+                        enable_fragment=cf_use_frag,
+                    )
             except Exception:
                 pass
             for cip in raw_clean_ips:
@@ -4825,11 +5114,15 @@ def client_sub_singbox_fragment_download(sub_token):
     resp.headers["Content-Disposition"] = f'attachment; filename="MHPanel-{uname}-SingBox-Fragment.json"'
     return resp
 
+@app.route("/sub/<sub_token>/txt")
+def client_sub_txt(sub_token):
+    return client_sub_b64(sub_token, raw_txt=True)
+
 @app.route("/sub/<sub_token>/b64")
-def client_sub_b64(sub_token):
+def client_sub_b64(sub_token, raw_txt=False):
     ua = (request.headers.get("User-Agent") or "").lower()
     # If a Sing-box app or JSON client accidentally calls /b64, serve the Singbox JSON profile so it never errors
-    if any(app in ua for app in ["sing-box", "singbox"]) and not request.args.get("force_b64"):
+    if not raw_txt and any(app in ua for app in ["sing-box", "singbox"]) and not request.args.get("force_b64"):
         return client_sub_singbox_download(sub_token)
 
     uname, udata, proto_type = find_user_by_sub_token(sub_token)
@@ -4962,8 +5255,15 @@ def client_sub_b64(sub_token):
                 if fu and fu not in uris:
                     uris.append(fu)
 
-    b64_str = base64.b64encode("\n".join(uris).encode("utf-8")).decode("utf-8")
-    resp = Response(b64_str, mimetype="text/plain; charset=utf-8")
+    plain_text = "\n".join(uris)
+    if raw_txt or request.args.get("raw") in ["1", "true"]:
+        resp = Response(plain_text, mimetype="text/plain; charset=utf-8")
+        if request.args.get("download") in ["1", "true"]:
+            resp.headers["Content-Disposition"] = f'attachment; filename="MHPanel-{uname}-configs.txt"'
+    else:
+        b64_str = base64.b64encode(plain_text.encode("utf-8")).decode("utf-8")
+        resp = Response(b64_str, mimetype="text/plain; charset=utf-8")
+    resp.headers["Access-Control-Allow-Origin"] = "*"
     resp.headers["Profile-Title"] = f"MHPanel - {uname}"
     resp.headers["Profile-Update-Interval"] = "24"
     rx = (udata.get("rx", 0) if isinstance(udata, dict) else 0) or (udata.get("download_bytes", 0) if isinstance(udata, dict) else 0)
@@ -5259,10 +5559,20 @@ def api_sub_logo_remove():
     return jsonify({"success": True, "message": "لوگو حذف شد و آیکون پیش‌فرض فعال گردید."})
 
 # --- GitHub Update Checker & Manager ---
+_system_update_check_cache = {"timestamp": 0.0, "data": None}
+
+
 @app.route("/api/system/check_update", methods=["GET"])
 def api_system_check_update():
     if not check_login():
         return jsonify({"error": "Unauthorized"}), 401
+
+    force = request.args.get("force") in ("1", "true", "yes")
+    now = time.time()
+    if not force and _system_update_check_cache["data"] is not None and (now - _system_update_check_cache["timestamp"] < 900.0):
+        cached_payload = dict(_system_update_check_cache["data"])
+        cached_payload["current_version"] = PANEL_VERSION
+        return jsonify(cached_payload)
     
     current_ver = PANEL_VERSION
     repo = GITHUB_REPO
@@ -5334,7 +5644,7 @@ def api_system_check_update():
     except Exception as e:
         pass
         
-    return jsonify({
+    result_payload = {
         "success": True,
         "current_version": current_ver,
         "latest_version": latest_ver,
@@ -5348,7 +5658,10 @@ def api_system_check_update():
         "tarball_url": tarball_url,
         "zipball_url": zipball_url,
         "repo_url": f"https://github.com/{repo}"
-    })
+    }
+    _system_update_check_cache["timestamp"] = time.time()
+    _system_update_check_cache["data"] = result_payload
+    return jsonify(result_payload)
 
 @app.route("/api/system/update_panel", methods=["POST"])
 def api_system_update_panel():
@@ -5392,6 +5705,10 @@ fi
 
 if [ -x ./venv/bin/pip ] && [ -f requirements.txt ]; then
     ./venv/bin/pip install -r requirements.txt --quiet 2>/dev/null || true
+fi
+
+if [ -x /www/wwwroot/mhpanel/install.sh ]; then
+    bash /www/wwwroot/mhpanel/install.sh --apply-runtime-optimizations >/dev/null 2>&1 || true
 fi
 
 systemctl daemon-reload
@@ -5845,49 +6162,33 @@ def get_live_system_metrics():
 
 def get_batch_service_traffic_bytes(service_names):
     """
-    Optimized: Queries systemd for multiple services (including wildcards) in a single systemctl call.
-    Parses key-value blocks robustly regardless of field ordering.
+    Optimized: Reuses unified 8s systemd batch cache (1 systemctl call for both ActiveState & IPAccounting).
     """
-    traffic_map = {}
     if not service_names:
-        return traffic_map
-    try:
-        cmd = ["systemctl", "show"] + list(service_names) + ["-p", "Id,IPIngressBytes,IPEgressBytes"]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=2.5)
-        current = {}
-        for line in res.stdout.splitlines():
-            line = line.strip()
-            if not line:
-                if "Id" in current:
-                    s_id = current["Id"]
-                    rx = int(current.get("IPIngressBytes", 0)) if str(current.get("IPIngressBytes", "")).isdigit() else 0
-                    tx = int(current.get("IPEgressBytes", 0)) if str(current.get("IPEgressBytes", "")).isdigit() else 0
-                    traffic_map[s_id] = (rx, tx)
-                current = {}
-                continue
-            if "=" in line:
-                k, v = line.split("=", 1)
-                current[k] = v
-        if "Id" in current:
-            s_id = current["Id"]
-            rx = int(current.get("IPIngressBytes", 0)) if str(current.get("IPIngressBytes", "")).isdigit() else 0
-            tx = int(current.get("IPEgressBytes", 0)) if str(current.get("IPEgressBytes", "")).isdigit() else 0
-            traffic_map[s_id] = (rx, tx)
-    except Exception:
-        pass
+        return {}
+    _, traffic_map = get_batch_systemd_states_and_traffic(extra_units=service_names)
     return traffic_map
+
 
 def get_service_traffic_bytes(service_name):
     m = get_batch_service_traffic_bytes([service_name])
     return m.get(service_name, (0, 0))
 
+
 _proto_bandwidth_cache = {"data": None, "timestamp": 0}
+_proto_bw_refresh_lock = threading.Lock()
+_proto_bw_refreshing = False
+_security_refresh_lock = threading.Lock()
+_security_refreshing = False
+_protocols_api_refresh_lock = threading.Lock()
+_protocols_api_refreshing = False
 _last_vpn_rules_check = 0
+
 
 def ensure_vpn_forward_accounting_rules(force=False):
     global _last_vpn_rules_check
     now = time.time()
-    if not force and (now - _last_vpn_rules_check < 60.0):
+    if not force and (now - _last_vpn_rules_check < 600.0):
         return
     _last_vpn_rules_check = now
     subnets = [
@@ -5899,22 +6200,48 @@ def ensure_vpn_forward_accounting_rules(force=False):
         "192.168.30.0/24",  # SSTP SecureNAT
         "10.30.30.0/24",   # IKEv2 secondary
     ]
-    for sn in subnets:
-        subprocess.run(
-            f"iptables -C FORWARD -s {sn} -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -s {sn} -j ACCEPT ; "
-            f"iptables -C FORWARD -d {sn} -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -d {sn} -j ACCEPT",
-            shell=True,
-            capture_output=True
-        )
+    try:
+        cur = subprocess.run(["iptables", "-S", "FORWARD"], capture_output=True, text=True, timeout=2.5)
+        existing_rules = cur.stdout if cur.returncode == 0 else ""
+        for sn in subnets:
+            if f"-s {sn} -j ACCEPT" not in existing_rules:
+                subprocess.run(["iptables", "-I", "FORWARD", "1", "-s", sn, "-j", "ACCEPT"], capture_output=True, timeout=2)
+            if f"-d {sn} -j ACCEPT" not in existing_rules:
+                subprocess.run(["iptables", "-I", "FORWARD", "1", "-d", sn, "-j", "ACCEPT"], capture_output=True, timeout=2)
+    except Exception:
+        pass
 
-def get_protocol_bandwidth_stats():
-    global _proto_traffic_prev, _proto_bandwidth_cache
+
+def get_protocol_bandwidth_stats(force_sync=False):
+    global _proto_traffic_prev, _proto_bandwidth_cache, _proto_bw_refreshing
     now = time.time()
-    if _proto_bandwidth_cache["data"] is not None and (now - _proto_bandwidth_cache["timestamp"] < 8.0):
-        return _proto_bandwidth_cache["data"]
-    
-    # 0. Ensure VPN forward accounting rules exist
-    ensure_vpn_forward_accounting_rules()
+    if not force_sync and _proto_bandwidth_cache["data"] is not None:
+        age = now - _proto_bandwidth_cache["timestamp"]
+        if age < 10.0:
+            return _proto_bandwidth_cache["data"]
+        # Stale-while-revalidate: serve instant memory snapshot and refresh in 1 background thread
+        if not _proto_bw_refreshing and age < 120.0:
+            _proto_bw_refreshing = True
+            def _bg_bw():
+                global _proto_bw_refreshing
+                try:
+                    _compute_protocol_bandwidth_stats()
+                finally:
+                    _proto_bw_refreshing = False
+            threading.Thread(target=_bg_bw, daemon=True).start()
+            return _proto_bandwidth_cache["data"]
+    return _compute_protocol_bandwidth_stats()
+
+
+def _compute_protocol_bandwidth_stats():
+    global _proto_traffic_prev, _proto_bandwidth_cache
+    with _proto_bw_refresh_lock:
+        now = time.time()
+        if _proto_bandwidth_cache["data"] is not None and (now - _proto_bandwidth_cache["timestamp"] < 8.0):
+            return _proto_bandwidth_cache["data"]
+
+        # 0. Ensure VPN forward accounting rules exist (checks at most once per 10 min)
+        ensure_vpn_forward_accounting_rules()
 
     # 1. Dev interfaces (/proc/net/dev)
     dev_stats = {}
@@ -6009,21 +6336,26 @@ def get_protocol_bandwidth_stats():
 
     # User file traffic and live SAs for IKEv2
     ikev2_users_rx, ikev2_users_tx = 0, 0
+    has_ikev2_users = False
     for ik_file in ("/www/wwwroot/mhpanel/ikev2_users.json", "/www/wwwroot/mhpanel/radius_users.json"):
-        if os.path.exists(ik_file):
+        if os.path.exists(ik_file) and os.path.getsize(ik_file) > 5:
             try:
                 with open(ik_file, "r") as f:
-                    for ud in json.load(f).values():
+                    ik_dict = json.load(f)
+                    if ik_dict:
+                        has_ikev2_users = True
+                    for ud in ik_dict.values():
                         ikev2_users_rx += ud.get("rx", 0)
                         ikev2_users_tx += ud.get("tx", 0)
             except Exception:
                 pass
-    try:
-        for sa_data in get_ikev2_traffic().values():
-            ikev2_users_rx += sa_data.get("rx", 0)
-            ikev2_users_tx += sa_data.get("tx", 0)
-    except Exception:
-        pass
+    if has_ikev2_users and get_protocol_active("ikev2") and get_connection_count("ikev2") > 0:
+        try:
+            for sa_data in get_ikev2_traffic().values():
+                ikev2_users_rx += sa_data.get("rx", 0)
+                ikev2_users_tx += sa_data.get("tx", 0)
+        except Exception:
+            pass
 
     ikev2_rx = max(ip_stats.get("ikev2", {}).get("rx", 0), ikev2_users_rx)
     ikev2_tx = max(ip_stats.get("ikev2", {}).get("tx", 0), ikev2_users_tx)
@@ -6211,106 +6543,126 @@ def get_protocol_bandwidth_stats():
     return res_data
 
 
-def get_security_alerts_data(force_refresh=False):
-    global _security_alerts_cache
-    now = time.time()
-    if not force_refresh and _security_alerts_cache["data"] is not None and (now - _security_alerts_cache["timestamp"] < 30.0):
-        return _security_alerts_cache["data"]
-
-    total_banned = 0
-    currently_banned = 0
-    total_failed = 0
-    banned_ips = []
-
-    # 1. Fail2ban status
+def _tail_file_lines(filepath, max_bytes=24576, max_lines=100):
+    if not os.path.exists(filepath):
+        return []
     try:
-        res = subprocess.run(["fail2ban-client", "status", "sshd"], capture_output=True, text=True, timeout=2)
-        if res.returncode == 0:
-            tb = re.search(r"Total banned:\s*(\d+)", res.stdout)
-            cb = re.search(r"Currently banned:\s*(\d+)", res.stdout)
-            tf = re.search(r"Total failed:\s*(\d+)", res.stdout)
-            bi = re.search(r"Banned IP list:\s*(.*)", res.stdout)
-            if tb: total_banned = int(tb.group(1))
-            if cb: currently_banned = int(cb.group(1))
-            if tf: total_failed = int(tf.group(1))
-            if bi and bi.group(1).strip():
-                banned_ips = bi.group(1).strip().split()
+        with open(filepath, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            sz = f.tell()
+            f.seek(max(0, sz - max_bytes))
+            return f.read().decode("utf-8", errors="ignore").splitlines()[-max_lines:]
     except Exception:
-        pass
+        return []
 
-    events = []
-    # 2. Fail2ban log
-    if os.path.exists("/var/log/fail2ban.log"):
-        try:
-            with open("/var/log/fail2ban.log") as f:
-                lines = f.readlines()[-80:]
-            for line in lines:
-                if "Ban " in line:
-                    m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*\[sshd\] Ban ([\d\.]+)", line)
-                    if m:
-                        events.append({
-                            "time": m.group(1),
-                            "type": "ban",
-                            "severity": "critical",
-                            "ip": m.group(2),
-                            "title": "حمله تخریبی دفع و مسدود شد",
-                            "message": f"آی‌پی {m.group(2)} به دلیل ارسال مکرر درخواست‌های مخرب و بروت‌فورس SSH مسدود گردید."
-                        })
-                elif "Found " in line:
-                    m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*\[sshd\] Found ([\d\.]+)", line)
-                    if m:
-                        events.append({
-                            "time": m.group(1),
-                            "type": "threat",
-                            "severity": "warning",
-                            "ip": m.group(2),
-                            "title": "الگوی نفوذ مشکوک شناسایی شد",
-                            "message": f"تلاش مشکوک به اسکن و بروت‌فورس از مبدأ {m.group(2)} رصد گردید."
-                        })
-        except Exception:
-            pass
 
-    # 3. Auth log
-    if os.path.exists("/var/log/auth.log"):
-        try:
-            with open("/var/log/auth.log") as f:
-                lines = f.readlines()[-100:]
-            for line in lines:
-                if "Invalid user" in line or "Failed password" in line:
-                    m = re.search(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}).*(?:Invalid user|Failed password for(?: invalid user)?) (\w+) from ([\d\.]+)", line)
-                    if m:
-                        t = m.group(1).replace("T", " ")
-                        events.append({
-                            "time": t,
-                            "type": "auth_fail",
-                            "severity": "warning",
-                            "ip": m.group(3),
-                            "title": "تلاش ناموفق برای ورود به سرور",
-                            "message": f"تلاش غیرمجاز لاگین با نام کاربری '{m.group(2)}' از آی‌پی {m.group(3)}"
-                        })
-        except Exception:
-            pass
+def get_security_alerts_data(force_refresh=False):
+    global _security_alerts_cache, _security_refreshing
+    now = time.time()
+    if not force_refresh and _security_alerts_cache["data"] is not None:
+        age = now - _security_alerts_cache["timestamp"]
+        if age < 35.0:
+            return _security_alerts_cache["data"]
+        if not _security_refreshing and age < 300.0:
+            _security_refreshing = True
+            def _bg_sec():
+                global _security_refreshing
+                try:
+                    _compute_security_alerts_data()
+                finally:
+                    _security_refreshing = False
+            threading.Thread(target=_bg_sec, daemon=True).start()
+            return _security_alerts_cache["data"]
+    return _compute_security_alerts_data()
 
-    events.sort(key=lambda x: x["time"], reverse=True)
-    unique_events = []
-    seen = set()
-    for ev in events:
-        key = (ev["time"], ev["ip"], ev["type"])
-        if key not in seen:
-            seen.add(key)
-            unique_events.append(ev)
 
-    data = {
-        "status": "active",
-        "service": "Fail2Ban + UFW Shield",
-        "total_banned": total_banned,
-        "currently_banned": currently_banned,
-        "total_failed": total_failed,
-        "banned_ips": banned_ips[:20],
-        "events": unique_events[:30]
-    }
-    _security_alerts_cache = {"timestamp": now, "data": data}
-    return data
+def _compute_security_alerts_data():
+    global _security_alerts_cache
+    with _security_refresh_lock:
+        now = time.time()
+        total_banned = 0
+        currently_banned = 0
+        total_failed = 0
+        banned_ips = []
+
+        # 1. Fail2ban status (only spawn fail2ban-client if fail2ban service is active)
+        if shutil.which("fail2ban-client") and get_service_is_active("fail2ban"):
+            try:
+                res = subprocess.run(["fail2ban-client", "status", "sshd"], capture_output=True, text=True, timeout=1.5)
+                if res.returncode == 0:
+                    tb = re.search(r"Total banned:\s*(\d+)", res.stdout)
+                    cb = re.search(r"Currently banned:\s*(\d+)", res.stdout)
+                    tf = re.search(r"Total failed:\s*(\d+)", res.stdout)
+                    bi = re.search(r"Banned IP list:\s*(.*)", res.stdout)
+                    if tb: total_banned = int(tb.group(1))
+                    if cb: currently_banned = int(cb.group(1))
+                    if tf: total_failed = int(tf.group(1))
+                    if bi and bi.group(1).strip():
+                        banned_ips = bi.group(1).strip().split()
+            except Exception:
+                pass
+
+        events = []
+        # 2. Fail2ban log (seek last 24KB instead of reading entire log file into RAM)
+        for line in _tail_file_lines("/var/log/fail2ban.log", max_bytes=24576, max_lines=80):
+            if "Ban " in line:
+                m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*\[sshd\] Ban ([\d\.]+)", line)
+                if m:
+                    events.append({
+                        "time": m.group(1),
+                        "type": "ban",
+                        "severity": "critical",
+                        "ip": m.group(2),
+                        "title": "حمله تخریبی دفع و مسدود شد",
+                        "message": f"آی‌پی {m.group(2)} به دلیل ارسال مکرر درخواست‌های مخرب و بروت‌فورس SSH مسدود گردید."
+                    })
+            elif "Found " in line:
+                m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*\[sshd\] Found ([\d\.]+)", line)
+                if m:
+                    events.append({
+                        "time": m.group(1),
+                        "type": "threat",
+                        "severity": "warning",
+                        "ip": m.group(2),
+                        "title": "الگوی نفوذ مشکوک شناسایی شد",
+                        "message": f"تلاش مشکوک به اسکن و بروت‌فورس از مبدأ {m.group(2)} رصد گردید."
+                    })
+
+        # 3. Auth log (seek last 24KB instead of reading multi-MB auth.log into RAM)
+        for line in _tail_file_lines("/var/log/auth.log", max_bytes=24576, max_lines=100):
+            if "Invalid user" in line or "Failed password" in line:
+                m = re.search(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}).*(?:Invalid user|Failed password for(?: invalid user)?) (\w+) from ([\d\.]+)", line)
+                if m:
+                    t = m.group(1).replace("T", " ")
+                    events.append({
+                        "time": t,
+                        "type": "auth_fail",
+                        "severity": "warning",
+                        "ip": m.group(3),
+                        "title": "تلاش ناموفق برای ورود به سرور",
+                        "message": f"تلاش غیرمجاز لاگین با نام کاربری '{m.group(2)}' از آی‌پی {m.group(3)}"
+                    })
+
+        events.sort(key=lambda x: x["time"], reverse=True)
+        unique_events = []
+        seen = set()
+        for ev in events:
+            key = (ev["time"], ev["ip"], ev["type"])
+            if key not in seen:
+                seen.add(key)
+                unique_events.append(ev)
+
+        data = {
+            "status": "active",
+            "service": "Fail2Ban + UFW Shield",
+            "total_banned": total_banned,
+            "currently_banned": currently_banned,
+            "total_failed": total_failed,
+            "banned_ips": banned_ips[:20],
+            "events": unique_events[:30]
+        }
+        _security_alerts_cache = {"timestamp": now, "data": data}
+        return data
 
 _api_stats_cache = {"timestamp": 0.0, "data": None}
 _last_net_sample = {
@@ -6606,75 +6958,83 @@ def invalidate_protocols_cache():
     global _protocols_status_cache
     _protocols_status_cache["timestamp"] = 0
 
+def _compute_protocols_status():
+    global _protocols_status_cache
+    with _protocols_api_refresh_lock:
+        now = time.time()
+        protocols_list = PROTOCOLS_LIST
+        port_counts = get_batch_port_connections()
+
+        all_services = []
+        for proto in protocols_list:
+            srvs = get_service_names(proto) or []
+            for srv in srvs:
+                if srv not in all_services:
+                    all_services.append(srv)
+
+        services_active_map, _ = get_batch_systemd_states_and_traffic(extra_units=all_services)
+
+        res = []
+        for proto in protocols_list:
+            installed = is_installed(proto)
+            active = False
+            port = None
+            connections = 0
+
+            if installed:
+                srvs = get_service_names(proto)
+                if srvs:
+                    primary = {
+                        "wireguard": ["wg-quick@wg0"],
+                        "amneziawg": ["awg-quick@awg0"],
+                        "l2tp": ["xl2tpd"]
+                    }.get(proto, srvs)
+                    active = any(services_active_map.get(s, services_active_map.get(f"{s}.service", False)) for s in primary)
+                else:
+                    active = get_protocol_active(proto)
+
+                port = get_active_port(proto)
+                if active and port:
+                    connections = port_counts.get(int(port), 0) if str(port).isdigit() else 0
+                    if connections == 0 and proto in ("ssh", "ocserv", "openvpn"):
+                        connections = get_connection_count(proto)
+
+            res.append({
+                "name": proto,
+                "installed": installed,
+                "active": active,
+                "port": port,
+                "connections": connections,
+                "default_port": PROTOCOL_DEFAULT_PORTS.get(proto, 0)
+            })
+
+        _protocols_status_cache = {"timestamp": now, "data": res}
+        return res
+
+
 @app.route("/api/protocols", methods=["GET"])
 def api_protocols():
     if not check_login():
         return jsonify({"error": "Unauthorized"}), 401
-    
-    global _protocols_status_cache
+
+    global _protocols_status_cache, _protocols_api_refreshing
     now = time.time()
-    if _protocols_status_cache["data"] is not None and (now - _protocols_status_cache["timestamp"] < 8.0):
-        return jsonify(_protocols_status_cache["data"])
-    
-    protocols_list = PROTOCOLS_LIST
-    
-    # 1. Batch gather established socket connections across all ports (re-uses shared cache)
-    port_counts = get_batch_port_connections()
+    if _protocols_status_cache["data"] is not None:
+        age = now - _protocols_status_cache["timestamp"]
+        if age < 10.0:
+            return jsonify(_protocols_status_cache["data"])
+        if not _protocols_api_refreshing and age < 120.0:
+            _protocols_api_refreshing = True
+            def _bg_pr():
+                global _protocols_api_refreshing
+                try:
+                    _compute_protocols_status()
+                finally:
+                    _protocols_api_refreshing = False
+            threading.Thread(target=_bg_pr, daemon=True).start()
+            return jsonify(_protocols_status_cache["data"])
 
-    # 2. Batch gather systemd service states in 1 call (10ms)
-    all_services = []
-    for proto in protocols_list:
-        srvs = get_service_names(proto) or []
-        for srv in srvs:
-            if srv not in all_services:
-                all_services.append(srv)
-                
-    services_active_map = {}
-    if all_services:
-        try:
-            s_res = subprocess.run(["systemctl", "is-active"] + all_services, capture_output=True, text=True, timeout=2.0)
-            slines = s_res.stdout.splitlines()
-            for i, srv in enumerate(all_services):
-                services_active_map[srv] = (slines[i].strip() == "active" if i < len(slines) else False)
-        except Exception:
-            services_active_map = {srv: False for srv in all_services}
-
-    res = []
-    for proto in protocols_list:
-        installed = is_installed(proto)
-        active = False
-        port = None
-        connections = 0
-        
-        if installed:
-            srvs = get_service_names(proto)
-            if srvs:
-                primary = {
-                    "wireguard": ["wg-quick@wg0"],
-                    "amneziawg": ["awg-quick@awg0"],
-                    "l2tp": ["xl2tpd"]
-                }.get(proto, srvs)
-                active = any(services_active_map.get(s, False) for s in primary)
-            else:
-                active = get_protocol_active(proto)
-
-            port = get_active_port(proto)
-            if active and port:
-                connections = port_counts.get(int(port), 0) if str(port).isdigit() else 0
-                if connections == 0 and proto in ("ssh", "ocserv", "openvpn"):
-                    connections = get_connection_count(proto)
-            
-        res.append({
-            "name": proto,
-            "installed": installed,
-            "active": active,
-            "port": port,
-            "connections": connections,
-            "default_port": PROTOCOL_DEFAULT_PORTS.get(proto, 0)
-        })
-        
-    _protocols_status_cache = {"timestamp": now, "data": res}
-    return jsonify(res)
+    return jsonify(_compute_protocols_status())
 
 @app.route("/api/protocols/install", methods=["POST"])
 def api_protocols_install():
@@ -6789,15 +7149,25 @@ def api_mtproto_ad_tag():
     run_helper("set-ad-tag", "mtproto", ad_tag)
     return jsonify({"success": True, "ad_tag": ad_tag})
 
+def _unit_exists_on_disk(service_name):
+    s = service_name[:-8] if service_name.endswith(".service") else service_name
+    base_s = f"{s.split('@')[0]}@" if "@" in s else None
+    for prefix in ("/etc/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"):
+        if os.path.exists(f"{prefix}/{s}.service"):
+            return True
+        if base_s and os.path.exists(f"{prefix}/{base_s}.service"):
+            return True
+    return False
+
+
 def get_ikev2_service_name():
-    for s in ["strongswan-starter", "strongswan", "strongswan-swanctl"]:
-        res = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True)
-        if res.returncode == 0:
+    active_map, _ = get_batch_systemd_states_and_traffic()
+    for s in ("strongswan-starter", "strongswan", "strongswan-swanctl"):
+        if active_map.get(s):
             return s
-    for s in ["strongswan-starter", "strongswan", "strongswan-swanctl"]:
-        for prefix in ["/usr/lib/systemd/system", "/lib/systemd/system", "/etc/systemd/system"]:
-            if os.path.exists(f"{prefix}/{s}.service"):
-                return s
+    for s in ("strongswan-starter", "strongswan", "strongswan-swanctl"):
+        if _unit_exists_on_disk(s):
+            return s
     return "strongswan-starter"
 
 def restart_ikev2_service():
@@ -6825,37 +7195,29 @@ def unit_file_exists(service):
     return res.returncode == 0 and service in res.stdout
 
 def get_service_names(protocol):
+    active_map, _ = get_batch_systemd_states_and_traffic()
     if protocol == "mtproto":
         import glob
         services = []
-        files = glob.glob("/etc/vpnpanel/mtproto_config_*.py")
-        for f in files:
+        for f in glob.glob("/etc/vpnpanel/mtproto_config_*.py"):
             match = re.search(r"mtproto_config_(\d+)\.py", f)
             if match:
                 services.append(f"mhpanel-mtproto@{match.group(1)}")
-        if not services:
-            services = ["mhpanel-mtproto@4433"]
-        return services
+        return services if services else ["mhpanel-mtproto@4433"]
     elif protocol == "ssh":
-        for s in ["mhpanel-ssh", "ssh-ws", "sshd_vpn", "ssh", "sshd"]:
-            res = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True)
-            if res.stdout.strip() == "active": return [s]
-        for s in ["mhpanel-ssh", "sshd_vpn", "ssh", "sshd"]:
-            res = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True)
-            if res.stdout.strip() == "inactive": return [s]
+        for s in ("mhpanel-ssh", "ssh-ws", "sshd_vpn", "ssh", "sshd"):
+            if active_map.get(s):
+                return [s]
+        for s in ("mhpanel-ssh", "sshd_vpn", "ssh", "sshd"):
+            if _unit_exists_on_disk(s):
+                return [s]
         return ["ssh"]
     elif protocol == "openvpn":
-        svcs = []
-        for s in ["openvpn-server@server", "openvpn-server@server-tcp", "openvpn@server", "openvpn@server-tcp"]:
-            res = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True)
-            if res.stdout.strip() == "active":
-                svcs.append(s)
+        cands = ("openvpn-server@server", "openvpn-server@server-tcp", "openvpn@server", "openvpn@server-tcp")
+        svcs = [s for s in cands if active_map.get(s)]
         if svcs:
             return svcs
-        for s in ["openvpn-server@server", "openvpn-server@server-tcp", "openvpn@server", "openvpn@server-tcp"]:
-            res = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True)
-            if res.stdout.strip() == "inactive":
-                svcs.append(s)
+        svcs = [s for s in cands if _unit_exists_on_disk(s)]
         return svcs if svcs else ["openvpn-server@server"]
     elif protocol == "ocserv":
         return ["ocserv"]
@@ -6864,23 +7226,19 @@ def get_service_names(protocol):
     elif protocol == "sstp":
         return ["vpnserver"]
     elif protocol == "pptp":
-        for s in ["pptpd", "mhpanel-pptp"]:
-            res = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True)
-            if res.stdout.strip() == "active":
+        for s in ("pptpd", "mhpanel-pptp"):
+            if active_map.get(s):
                 return [s]
-        for s in ["pptpd", "mhpanel-pptp"]:
-            res = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True)
-            if res.stdout.strip() == "inactive":
+        for s in ("pptpd", "mhpanel-pptp"):
+            if _unit_exists_on_disk(s):
                 return [s]
         return ["pptpd"]
     elif protocol == "badvpn":
-        for s in ["videocall", "badvpn"]:
-            res = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True)
-            if res.stdout.strip() == "active":
+        for s in ("videocall", "badvpn"):
+            if active_map.get(s):
                 return [s]
-        for s in ["videocall", "badvpn"]:
-            res = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True)
-            if res.stdout.strip() == "inactive":
+        for s in ("videocall", "badvpn"):
+            if _unit_exists_on_disk(s):
                 return [s]
         return ["videocall"]
     elif protocol == "l2tp":
@@ -7306,7 +7664,15 @@ def format_freeradius_login_time(allowed_days="all", custom_days=None, start_tim
         return None
     return f"{day_prefix}{time_range}"
 
+_radius_online_sessions_cache = {"timestamp": 0.0, "sessions": None}
+_radacct_file_cache = {}  # filepath -> (mtime, size, user_dict)
+
+
 def get_all_radius_online_sessions():
+    now_cache = time.time()
+    if _radius_online_sessions_cache["sessions"] is not None and (now_cache - _radius_online_sessions_cache["timestamp"] < 6.0):
+        return _radius_online_sessions_cache["sessions"]
+
     sessions = []
     seen_session_keys = set()
 
@@ -7316,27 +7682,28 @@ def get_all_radius_online_sessions():
             seen_session_keys.add(key)
             sessions.append(sess)
 
-    # 1. Cisco AnyConnect / Ocserv
-    try:
-        res = subprocess.run(["occtl", "-j", "show", "users"], capture_output=True, text=True, timeout=2)
-        if res.returncode == 0 and res.stdout.strip():
-            u_list = json.loads(res.stdout)
-            for u in u_list:
-                uname = u.get("Username") or u.get("username")
-                if uname:
-                    add_session({
-                        "username": uname,
-                        "protocol": "Cisco AnyConnect",
-                        "client_ip": u.get("IP") or u.get("ip") or "-",
-                        "vpn_ip": u.get("VPN IP") or u.get("vpn_ip") or "-",
-                        "device": u.get("Device") or u.get("device") or "AnyConnect",
-                        "nas_ip": "127.0.0.1",
-                        "connected_since": u.get("Connected at") or u.get("connected_at") or "-",
-                        "session_id": str(u.get("ID") or u.get("id") or uname),
-                        "source": "ocserv"
-                    })
-    except Exception:
-        pass
+    # 1. Cisco AnyConnect / Ocserv (only when service is active)
+    if get_protocol_active("ocserv"):
+        try:
+            res = subprocess.run(["occtl", "-j", "show", "users"], capture_output=True, text=True, timeout=1.5)
+            if res.returncode == 0 and res.stdout.strip():
+                u_list = json.loads(res.stdout)
+                for u in u_list:
+                    uname = u.get("Username") or u.get("username")
+                    if uname:
+                        add_session({
+                            "username": uname,
+                            "protocol": "Cisco AnyConnect",
+                            "client_ip": u.get("IP") or u.get("ip") or "-",
+                            "vpn_ip": u.get("VPN IP") or u.get("vpn_ip") or "-",
+                            "device": u.get("Device") or u.get("device") or "AnyConnect",
+                            "nas_ip": "127.0.0.1",
+                            "connected_since": u.get("Connected at") or u.get("connected_at") or "-",
+                            "session_id": str(u.get("ID") or u.get("id") or uname),
+                            "source": "ocserv"
+                        })
+        except Exception:
+            pass
 
     # 2. SSH Active Sessions
     try:
@@ -7474,110 +7841,88 @@ def get_all_radius_online_sessions():
             except Exception:
                 pass
 
-    # 5. SoftEther SSTP / L2TP Sessions
-    try:
-        vpncmd_bin = None
-        for p in ["/usr/local/vpnserver/vpncmd", "/usr/bin/vpncmd", "vpncmd"]:
-            if os.path.isfile(p) and os.access(p, os.X_OK):
-                vpncmd_bin = p
-                break
-        if vpncmd_bin:
-            proc = subprocess.run([vpncmd_bin, "localhost:5555", "/SERVER", "/HUB:DEFAULT", "/CMD", "SessionList"],
-                                  capture_output=True, text=True, timeout=2)
+    # 5. SoftEther SSTP / L2TP Sessions (only when vpnserver is active)
+    if get_service_is_active("vpnserver"):
+        try:
+            vpncmd_bin = None
+            for p in ["/usr/local/vpnserver/vpncmd", "/usr/bin/vpncmd"]:
+                if os.path.isfile(p) and os.access(p, os.X_OK):
+                    vpncmd_bin = p
+                    break
+            if vpncmd_bin:
+                proc = subprocess.run([vpncmd_bin, "localhost:5555", "/SERVER", "/HUB:DEFAULT", "/CMD", "SessionList"],
+                                      capture_output=True, text=True, timeout=1.5)
+                if proc.returncode == 0 and proc.stdout:
+                    current_rec = {}
+                    for line in proc.stdout.splitlines() + [""]:
+                        if "|" in line:
+                            k, v = line.split("|", 1)
+                            current_rec[k.strip()] = v.strip()
+                        elif "---" in line or not line.strip():
+                            if current_rec.get("Session Name"):
+                                sname = current_rec.get("Session Name")
+                                uname = current_rec.get("User Name")
+                                loc = current_rec.get("Location", "")
+                                if sname != "SID-SECURENAT-1" and uname != "SecureNAT" and "SecureNAT" not in loc:
+                                    add_session({
+                                        "username": uname,
+                                        "protocol": "SoftEther / SSTP",
+                                        "client_ip": current_rec.get("Source Host Name", "-"),
+                                        "vpn_ip": "-",
+                                        "device": "SoftEther Hub",
+                                        "nas_ip": "127.0.0.1",
+                                        "connected_since": "-",
+                                        "session_id": sname,
+                                        "source": "softether"
+                                    })
+                                current_rec = {}
+        except Exception:
+            pass
+
+    # 6. IKEv2 / IPsec StrongSwan (only when ikev2 is active & users exist)
+    if get_protocol_active("ikev2") and (
+        (os.path.exists("/www/wwwroot/mhpanel/ikev2_users.json") and os.path.getsize("/www/wwwroot/mhpanel/ikev2_users.json") > 5)
+        or (os.path.exists(RADIUS_USERS_FILE) and os.path.getsize(RADIUS_USERS_FILE) > 5)
+    ):
+        try:
+            proc = subprocess.run(["ipsec", "leases"], capture_output=True, text=True, timeout=1.5)
             if proc.returncode == 0 and proc.stdout:
-                current_rec = {}
                 for line in proc.stdout.splitlines():
-                    if "|" in line:
-                        k, v = line.split("|", 1)
-                        current_rec[k.strip()] = v.strip()
-                    elif "---" in line or not line.strip():
-                        if current_rec.get("Session Name"):
-                            sname = current_rec.get("Session Name")
-                            uname = current_rec.get("User Name")
-                            loc = current_rec.get("Location", "")
-                            if sname != "SID-SECURENAT-1" and uname != "SecureNAT" and "SecureNAT" not in loc:
-                                add_session({
-                                    "username": uname,
-                                    "protocol": "SoftEther / SSTP",
-                                    "client_ip": current_rec.get("Source Host Name", "-"),
-                                    "vpn_ip": "-",
-                                    "device": "SoftEther Hub",
-                                    "nas_ip": "127.0.0.1",
-                                    "connected_since": "-",
-                                    "session_id": sname,
-                                    "source": "softether"
-                                })
-                            current_rec = {}
-                if current_rec.get("Session Name"):
-                    sname = current_rec.get("Session Name")
-                    uname = current_rec.get("User Name")
-                    loc = current_rec.get("Location", "")
-                    if sname != "SID-SECURENAT-1" and uname != "SecureNAT" and "SecureNAT" not in loc:
-                        add_session({
-                            "username": uname,
-                            "protocol": "SoftEther / SSTP",
-                            "client_ip": current_rec.get("Source Host Name", "-"),
-                            "vpn_ip": "-",
-                            "device": "SoftEther Hub",
-                            "nas_ip": "127.0.0.1",
-                            "connected_since": "-",
-                            "session_id": sname,
-                            "source": "softether"
-                        })
-    except Exception:
-        pass
+                    if "online" in line:
+                        parts = line.split()
+                        if len(parts) >= 3 and parts[1] == "online":
+                            vip = parts[0]
+                            uname = parts[2].strip("'\"")
+                            add_session({
+                                "username": uname,
+                                "protocol": "IKEv2 / IPsec",
+                                "client_ip": "IPsec Client",
+                                "vpn_ip": vip,
+                                "device": "StrongSwan IKEv2",
+                                "nas_ip": "127.0.0.1",
+                                "connected_since": "-",
+                                "session_id": uname,
+                                "source": "ikev2"
+                            })
+        except Exception:
+            pass
 
-    # 6. IKEv2 / IPsec StrongSwan
+    # 7. Sing-box Active Inbound Connections (reuse in-memory tracker cache without fetching 2MB JSON)
     try:
-        proc = subprocess.run(["ipsec", "leases"], capture_output=True, text=True, timeout=2)
-        if proc.returncode == 0 and proc.stdout:
-            for line in proc.stdout.splitlines():
-                if "online" in line:
-                    parts = line.split()
-                    if len(parts) >= 3 and parts[1] == "online":
-                        vip = parts[0]
-                        uname = parts[2].strip("'\"")
-                        add_session({
-                            "username": uname,
-                            "protocol": "IKEv2 / IPsec",
-                            "client_ip": "IPsec Client",
-                            "vpn_ip": vip,
-                            "device": "StrongSwan IKEv2",
-                            "nas_ip": "127.0.0.1",
-                            "connected_since": "-",
-                            "session_id": uname,
-                            "source": "ikev2"
-                        })
-    except Exception:
-        pass
-
-    # 7. Sing-box Active Inbound Connections
-    try:
-        import urllib.request
-        req = urllib.request.Request("http://127.0.0.1:9095/connections")
-        with urllib.request.urlopen(req, timeout=1.0) as resp:
-            sb_data = json.loads(resp.read().decode())
-            conns = sb_data.get("connections") or []
-            sb_seen = set()
-            for c in conns:
-                meta = c.get("metadata") or {}
-                uname = meta.get("user") or c.get("inboundUser") or meta.get("destinationIP")
-                src_ip = meta.get("sourceIP") or meta.get("sourceAddress") or "-"
-                if uname and uname != "unknown":
-                    skey = f"{uname}:{src_ip}"
-                    if skey not in sb_seen:
-                        sb_seen.add(skey)
-                        add_session({
-                            "username": uname,
-                            "protocol": f"Sing-box ({meta.get('type') or 'Proxy'})",
-                            "client_ip": src_ip,
-                            "vpn_ip": meta.get("destinationIP", "-"),
-                            "device": "Sing-box Core",
-                            "nas_ip": "127.0.0.1",
-                            "connected_since": c.get("start", "-"),
-                            "session_id": str(c.get("id") or uname),
-                            "source": "singbox"
-                        })
+        for uname, st in list(_sb_user_online_stats.items()):
+            if st.get("online"):
+                for cip in (st.get("ips") or ["-"]):
+                    add_session({
+                        "username": uname,
+                        "protocol": "Sing-box (Proxy)",
+                        "client_ip": cip,
+                        "vpn_ip": "-",
+                        "device": "Sing-box Core",
+                        "nas_ip": "127.0.0.1",
+                        "connected_since": "-",
+                        "session_id": f"{uname}:{cip}",
+                        "source": "singbox"
+                    })
     except Exception:
         pass
 
@@ -7694,7 +8039,10 @@ def get_all_radius_online_sessions():
     except Exception:
         pass
 
+    _radius_online_sessions_cache["timestamp"] = time.time()
+    _radius_online_sessions_cache["sessions"] = sessions
     return sessions
+
 
 def get_user_active_connection_counts():
     sessions = get_all_radius_online_sessions()
@@ -7768,39 +8116,56 @@ def parse_rate_limit_to_bps(rate_str):
     return rx_bps, tx_bps
 
 def get_radius_traffic_accounting():
-    """Parses FreeRADIUS radacct detail logs and calculates upload (rx) and download (tx) bytes per user."""
+    """Parses FreeRADIUS radacct detail logs with per-file (mtime, size) caching."""
     import glob
     traffic_by_user = {}
     pattern = "/var/log/freeradius/radacct/*/detail-*"
-    for filepath in sorted(glob.glob(pattern)):
+    live_files = sorted(glob.glob(pattern))
+    for k in list(_radacct_file_cache.keys()):
+        if k not in live_files:
+            _radacct_file_cache.pop(k, None)
+
+    for filepath in live_files:
         try:
-            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
-                current_record = {}
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        if current_record.get("User-Name"):
-                            uname = current_record["User-Name"].strip("\"'")
-                            in_bytes = int(current_record.get("Acct-Input-Octets", 0)) + int(current_record.get("Acct-Input-Gigawords", 0)) * 4294967296
-                            out_bytes = int(current_record.get("Acct-Output-Octets", 0)) + int(current_record.get("Acct-Output-Gigawords", 0)) * 4294967296
-                            if uname not in traffic_by_user:
-                                traffic_by_user[uname] = {"rx": 0, "tx": 0, "sessions": 0}
-                            traffic_by_user[uname]["rx"] += in_bytes
-                            traffic_by_user[uname]["tx"] += out_bytes
-                            traffic_by_user[uname]["sessions"] += 1
-                        current_record = {}
-                    elif "=" in line:
-                        parts = line.split("=", 1)
-                        current_record[parts[0].strip()] = parts[1].strip()
-                if current_record.get("User-Name"):
-                    uname = current_record["User-Name"].strip("\"'")
-                    in_bytes = int(current_record.get("Acct-Input-Octets", 0)) + int(current_record.get("Acct-Input-Gigawords", 0)) * 4294967296
-                    out_bytes = int(current_record.get("Acct-Output-Octets", 0)) + int(current_record.get("Acct-Output-Gigawords", 0)) * 4294967296
-                    if uname not in traffic_by_user:
-                        traffic_by_user[uname] = {"rx": 0, "tx": 0, "sessions": 0}
-                    traffic_by_user[uname]["rx"] += in_bytes
-                    traffic_by_user[uname]["tx"] += out_bytes
-                    traffic_by_user[uname]["sessions"] += 1
+            st = os.stat(filepath)
+            sig = (st.st_mtime, st.st_size)
+            cached = _radacct_file_cache.get(filepath)
+            if cached and cached[0] == sig:
+                file_users = cached[1]
+            else:
+                file_users = {}
+                with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                    current_record = {}
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            if current_record.get("User-Name"):
+                                uname = current_record["User-Name"].strip("\"'")
+                                in_bytes = int(current_record.get("Acct-Input-Octets", 0)) + int(current_record.get("Acct-Input-Gigawords", 0)) * 4294967296
+                                out_bytes = int(current_record.get("Acct-Output-Octets", 0)) + int(current_record.get("Acct-Output-Gigawords", 0)) * 4294967296
+                                entry = file_users.setdefault(uname, {"rx": 0, "tx": 0, "sessions": 0})
+                                entry["rx"] += in_bytes
+                                entry["tx"] += out_bytes
+                                entry["sessions"] += 1
+                            current_record = {}
+                        elif "=" in line:
+                            parts = line.split("=", 1)
+                            current_record[parts[0].strip()] = parts[1].strip()
+                    if current_record.get("User-Name"):
+                        uname = current_record["User-Name"].strip("\"'")
+                        in_bytes = int(current_record.get("Acct-Input-Octets", 0)) + int(current_record.get("Acct-Input-Gigawords", 0)) * 4294967296
+                        out_bytes = int(current_record.get("Acct-Output-Octets", 0)) + int(current_record.get("Acct-Output-Gigawords", 0)) * 4294967296
+                        entry = file_users.setdefault(uname, {"rx": 0, "tx": 0, "sessions": 0})
+                        entry["rx"] += in_bytes
+                        entry["tx"] += out_bytes
+                        entry["sessions"] += 1
+                _radacct_file_cache[filepath] = (sig, file_users)
+
+            for uname, uvals in file_users.items():
+                agg = traffic_by_user.setdefault(uname, {"rx": 0, "tx": 0, "sessions": 0})
+                agg["rx"] += uvals["rx"]
+                agg["tx"] += uvals["tx"]
+                agg["sessions"] += uvals["sessions"]
         except Exception:
             pass
     return traffic_by_user
@@ -19460,15 +19825,19 @@ def get_ovpn_traffic():
     return traffic
 
 def ovpn_client_tracker():
+    time.sleep(19)
     while True:
         try:
             users_file = "/www/wwwroot/mhpanel/ovpn_users.json"
-            if os.path.exists(users_file):
+            if os.path.exists(users_file) and os.path.getsize(users_file) > 5 and get_protocol_active("openvpn"):
                 with open(users_file, "r") as f:
                     try:
                         users = json.load(f)
                     except:
                         users = {}
+                if not users:
+                    time.sleep(73)
+                    continue
                 
                 traffic = get_ovpn_traffic()
                 changed = False
@@ -20034,6 +20403,7 @@ def get_ssh_active_sessions():
     return sessions
 
 def ssh_client_tracker():
+    time.sleep(41)
     # One-time iptables chain setup (not in loop)
     try:
         subprocess.run("iptables -N MHPANEL_SSH_OUT 2>/dev/null || true", shell=True, stderr=subprocess.DEVNULL)
@@ -20788,15 +21158,19 @@ def get_ocserv_traffic():
     return traffic
 
 def ocserv_client_tracker():
+    time.sleep(23)
     while True:
         try:
             users_file = "/www/wwwroot/mhpanel/ocserv_users.json"
-            if os.path.exists(users_file):
+            if os.path.exists(users_file) and os.path.getsize(users_file) > 5 and get_protocol_active("ocserv"):
                 with open(users_file, "r") as f:
                     try:
                         users = json.load(f)
                     except:
                         users = {}
+                if not users:
+                    time.sleep(79)
+                    continue
                 
                 traffic = get_ocserv_traffic()
                 changed = False
@@ -21729,15 +22103,19 @@ def get_sstp_traffic():
     return traffic
 
 def sstp_client_tracker():
+    time.sleep(29)
     while True:
         try:
             users_file = "/www/wwwroot/mhpanel/sstp_users.json"
-            if os.path.exists(users_file):
+            if os.path.exists(users_file) and os.path.getsize(users_file) > 5 and get_service_is_active("vpnserver"):
                 with open(users_file, "r") as f:
                     try:
                         users = json.load(f)
                     except Exception:
                         users = {}
+                if not users:
+                    time.sleep(83)
+                    continue
                 
                 changed = False
                 now_str = datetime.now().strftime("%Y-%m-%d")
@@ -22215,25 +22593,26 @@ def api_get_sstp_users():
         except Exception:
             pass
 
-    for u in list(users.keys()):
-        try:
-            res = run_vpncmd("UserGet", u, hub="DEFAULT")
-            if res.returncode == 0:
-                rx = 0
-                tx = 0
-                for line in res.stdout.splitlines():
-                    if "|" in line:
-                        k, v = [x.strip() for x in line.split("|", 1)]
-                        if "Incoming Unicast Total Size" in k or "Incoming Broadcast Total Size" in k:
-                            rx += parse_vpn_bytes(v)
-                        elif "Outgoing Unicast Total Size" in k or "Outgoing Broadcast Total Size" in k:
-                            tx += parse_vpn_bytes(v)
-                if rx > 0 or tx > 0:
-                    users[u]["rx"] = rx
-                    users[u]["tx"] = tx
-        except Exception:
-            pass
-            
+    if users and get_service_is_active("vpnserver"):
+        for u in list(users.keys()):
+            try:
+                res = run_vpncmd("UserGet", u, hub="DEFAULT")
+                if res.returncode == 0:
+                    rx = 0
+                    tx = 0
+                    for line in res.stdout.splitlines():
+                        if "|" in line:
+                            k, v = [x.strip() for x in line.split("|", 1)]
+                            if "Incoming Unicast Total Size" in k or "Incoming Broadcast Total Size" in k:
+                                rx += parse_vpn_bytes(v)
+                            elif "Outgoing Unicast Total Size" in k or "Outgoing Broadcast Total Size" in k:
+                                tx += parse_vpn_bytes(v)
+                    if rx > 0 or tx > 0:
+                        users[u]["rx"] = rx
+                        users[u]["tx"] = tx
+            except Exception:
+                pass
+
     return jsonify({"users": users})
 
 @app.route("/api/sstp/users", methods=["POST"])
@@ -22409,15 +22788,19 @@ def get_l2tp_traffic():
     return traffic
 
 def l2tp_client_tracker():
+    time.sleep(31)
     while True:
         try:
             users_file = "/www/wwwroot/mhpanel/l2tp_users.json"
-            if os.path.exists(users_file):
+            if os.path.exists(users_file) and os.path.getsize(users_file) > 5 and get_protocol_active("l2tp"):
                 with open(users_file, "r") as f:
                     try:
                         users = json.load(f)
                     except:
                         users = {}
+                if not users:
+                    time.sleep(89)
+                    continue
                 
                 traffic = get_l2tp_traffic()
                 changed = False
@@ -23550,13 +23933,17 @@ def get_ikev2_traffic():
     return traffic
 
 def ikev2_client_tracker():
+    time.sleep(37)
     while True:
         try:
+            if not get_protocol_active("ikev2"):
+                time.sleep(127)
+                continue
             ensure_vpn_forward_accounting_rules()
 
             users_file = "/www/wwwroot/mhpanel/ikev2_users.json"
             users = {}
-            if os.path.exists(users_file):
+            if os.path.exists(users_file) and os.path.getsize(users_file) > 5:
                 try:
                     with open(users_file, "r") as f:
                         users = json.load(f)
@@ -23564,7 +23951,7 @@ def ikev2_client_tracker():
                     users = {}
 
             rad_users = {}
-            if os.path.exists(RADIUS_USERS_FILE):
+            if os.path.exists(RADIUS_USERS_FILE) and os.path.getsize(RADIUS_USERS_FILE) > 5:
                 try:
                     with open(RADIUS_USERS_FILE, "r") as f:
                         rad_users = json.load(f)
@@ -23582,6 +23969,9 @@ def ikev2_client_tracker():
                             }
                 except Exception:
                     pass
+            if not users:
+                time.sleep(127)
+                continue
 
             traffic = get_ikev2_traffic()
             changed = False
@@ -24456,8 +24846,9 @@ MULTIPLEXER_CONFIG_FILE = "/www/wwwroot/mhpanel/multiplexer_config.json"
 
 def get_service_is_active(service_name):
     try:
-        r = subprocess.run(["systemctl", "is-active", service_name], capture_output=True, text=True)
-        return r.stdout.strip() == "active"
+        active_map, _ = get_batch_systemd_states_and_traffic()
+        s_full = service_name if service_name.endswith(".service") else f"{service_name}.service"
+        return bool(active_map.get(service_name) or active_map.get(s_full))
     except Exception:
         return False
 
@@ -24731,7 +25122,7 @@ def generate_haproxy_cfg(config):
         lines.append("    use_backend ssh_raw_backend if is_ssh_raw")
         lines.append("    acl from_local src 127.0.0.1")
         lines.append("    use_backend ssh_raw_backend if from_local !is_http_raw !is_ssl_hello")
-        backend_blocks.append("backend ssh_raw_backend\n    mode tcp\n    timeout server 1h\n    timeout client 1h\n    timeout tunnel 1h\n    server ssh_raw 127.0.0.1:22")
+        backend_blocks.append("backend ssh_raw_backend\n    mode tcp\n    timeout server 1h\n    timeout tunnel 1h\n    server ssh_raw 127.0.0.1:22")
         lines.append("    acl is_ssh_http_ws payload(0,128) -m sub /ssh /ws Upgrade: upgrade:")
         lines.append("    use_backend ssh_ws_plain_backend if is_http_raw is_ssh_http_ws")
         backend_blocks.append("backend ssh_ws_plain_backend\n    mode tcp\n    server ssh_ws_plain 127.0.0.1:8888")
@@ -24909,9 +25300,206 @@ def generate_haproxy_cfg(config):
     lines.append("")
     lines.append(f"    default_backend web_backend")
     lines.append("")
+
+    # Offload external TLS + Sing-box Cloudflare CDN Clean-IP streams in HAProxy C when using internal web server
+    if config.get("web_server_type", "internal") == "internal" and ensure_haproxy_panel_pem():
+        panel_https_port = get_panel_port()
+        if panel_https_port in listen_ports:
+            panel_https_port = 9090
+        new_blocks = []
+        replaced_web = False
+        for blk in backend_blocks:
+            if blk.startswith("backend web_backend\n"):
+                new_blocks.append("backend web_backend\n    mode tcp\n    server web_tls_gw 127.0.0.1:9448 send-proxy-v2")
+                replaced_web = True
+            else:
+                new_blocks.append(blk)
+        if not replaced_web:
+            new_blocks.append("backend web_backend\n    mode tcp\n    server web_tls_gw 127.0.0.1:9448 send-proxy-v2")
+        new_blocks.append(get_haproxy_internal_tls_gateway_blocks(panel_https_port))
+        backend_blocks = new_blocks
+
     lines.extend(backend_blocks)
     lines.append("")
     return "\n".join(lines)
+
+
+def get_haproxy_internal_tls_gateway_blocks(panel_https_port):
+    """
+    Build C-native HAProxy TLS + HTTP/2 + HTTPUpgrade + WebSocket + gRPC gateway on loopback 127.0.0.1:9448..9450.
+    Offloads 100% of external TLS handshakes and Sing-box Cloudflare CDN Clean-IP streams from Python/Flask.
+    """
+    up_routes = []
+    ws_routes = []
+    h2_routes = []
+    grpc_routes = []
+    seen_up, seen_ws, seen_h2, seen_grpc = set(), set(), set(), set()
+
+    if os.path.exists("/etc/sing-box/config.json"):
+        try:
+            with open("/etc/sing-box/config.json", "r", encoding="utf-8") as f:
+                sb_cfg = json.load(f)
+            for ib in sb_cfg.get("inbounds", []):
+                l_port = ib.get("listen_port")
+                tls_obj = ib.get("tls") or {}
+                if not l_port or not tls_obj.get("enabled"):
+                    continue
+                if (tls_obj.get("reality") or {}).get("enabled"):
+                    continue
+                tp = ib.get("transport") or {}
+                tp_type = (tp.get("type") or "").lower()
+                if tp_type == "httpupgrade":
+                    p = (tp.get("path") or "").strip()
+                    if p and p.startswith("/") and p not in seen_up:
+                        seen_up.add(p)
+                        up_routes.append((p, int(l_port)))
+                elif tp_type == "ws":
+                    p = (tp.get("path") or "").strip()
+                    if p and p.startswith("/") and p not in seen_ws:
+                        seen_ws.add(p)
+                        ws_routes.append((p, int(l_port)))
+                elif tp_type == "http":
+                    p = (tp.get("path") or "").strip()
+                    if p and p.startswith("/") and p not in seen_h2:
+                        seen_h2.add(p)
+                        h2_routes.append((p, int(l_port)))
+                elif tp_type == "grpc":
+                    svc = (tp.get("service_name") or "").strip().strip("/")
+                    if svc and svc not in seen_grpc:
+                        seen_grpc.add(svc)
+                        grpc_routes.append((svc, int(l_port)))
+                        if svc == "vless-grpc-tls" and "vless-grpc" not in seen_grpc:
+                            seen_grpc.add("vless-grpc")
+                            grpc_routes.append(("vless-grpc", int(l_port)))
+        except Exception:
+            pass
+
+    for p, prt in [("/vless-up-tls", 20455), ("/vmess-up", 20459), ("/trojan-up", 20462)]:
+        if p not in seen_up:
+            seen_up.add(p)
+            up_routes.append((p, prt))
+    for p, prt in [("/vless-ws", 20451), ("/vmess-ws", 20457), ("/trojan-ws", 20460)]:
+        if p not in seen_ws:
+            seen_ws.add(p)
+            ws_routes.append((p, prt))
+    for p, prt in [("/vless-h2", 20467), ("/vmess-h2", 20468), ("/trojan-h2", 20469)]:
+        if p not in seen_h2:
+            seen_h2.add(p)
+            h2_routes.append((p, prt))
+    for svc, prt in [("vless-grpc-tls", 20454), ("vless-grpc", 20454), ("vmess-grpc", 20458), ("trojan-grpc", 20461)]:
+        if svc not in seen_grpc:
+            seen_grpc.add(svc)
+            grpc_routes.append((svc, prt))
+
+    gw = [
+        "# --- MHPanel C-Native TLS + CDN Clean-IP Offload Gateway ---",
+        "frontend mhpanel_tls_gateway",
+        f"    bind 127.0.0.1:9448 accept-proxy ssl crt {HAPROXY_COMBINED_PEM} alpn h2,http/1.1",
+        "    mode tcp",
+        "    tcp-request inspect-delay 5s",
+        "    acl is_alpn_h2 ssl_fc_alpn -i h2",
+        "    acl has_http_line payload(0,0) -m sub \" HTTP/1.\"",
+    ]
+    for i, (up_path, _) in enumerate(up_routes):
+        gw.append(f"    acl is_sb_cdn_up_{i} payload(0,0) -m sub {up_path}")
+
+    gw.append("    tcp-request content accept if is_alpn_h2 || has_http_line")
+    for i, (_, _) in enumerate(up_routes):
+        gw.append(f"    use_backend sb_cdn_up_{i}_be if !is_alpn_h2 is_sb_cdn_up_{i}")
+    gw.append("    use_backend mhpanel_h2_loop_be if is_alpn_h2")
+    gw.append("    default_backend mhpanel_h1_loop_be")
+    gw.append("")
+
+    for i, (_, prt) in enumerate(up_routes):
+        gw.extend([
+            f"backend sb_cdn_up_{i}_be",
+            "    mode tcp",
+            "    timeout server 1h",
+            "    timeout tunnel 1h",
+            f"    server sb_up_{i} 127.0.0.1:{prt} ssl verify none",
+            "",
+        ])
+
+    gw.extend([
+        "backend mhpanel_h2_loop_be",
+        "    mode tcp",
+        "    server loop_h2 127.0.0.1:9449 send-proxy-v2",
+        "",
+        "backend mhpanel_h1_loop_be",
+        "    mode tcp",
+        "    server loop_h1 127.0.0.1:9450 send-proxy-v2",
+        "",
+        "frontend mhpanel_http_router",
+        "    bind 127.0.0.1:9449 accept-proxy proto h2",
+        "    bind 127.0.0.1:9450 accept-proxy",
+        "    mode http",
+        "    option forwardfor",
+        "    timeout client 1h",
+        "    timeout http-keep-alive 30s",
+        "    http-request set-header X-Forwarded-Proto https",
+        "    acl is_ssh_ws_cdn path_beg -i /ssh /ws",
+    ])
+    for i, (ws_path, _) in enumerate(ws_routes):
+        gw.append(f"    acl is_sb_cdn_ws_{i} path_beg -i {ws_path}")
+    for i, (h2_path, _) in enumerate(h2_routes):
+        gw.append(f"    acl is_sb_cdn_h2_{i} path_beg -i {h2_path}")
+    for i, (svc, _) in enumerate(grpc_routes):
+        gw.append(f"    acl is_sb_cdn_grpc_{i} path_beg -i /{svc}/ /{svc}")
+
+    gw.append("    use_backend ssh_ws_cdn_http_be if is_ssh_ws_cdn")
+    for i in range(len(ws_routes)):
+        gw.append(f"    use_backend sb_cdn_ws_{i}_be if is_sb_cdn_ws_{i}")
+    for i in range(len(h2_routes)):
+        gw.append(f"    use_backend sb_cdn_h2_{i}_be if is_sb_cdn_h2_{i}")
+    for i in range(len(grpc_routes)):
+        gw.append(f"    use_backend sb_cdn_grpc_{i}_be if is_sb_cdn_grpc_{i}")
+    gw.append("    default_backend mhpanel_panel_http_be")
+    gw.append("")
+
+    gw.extend([
+        "backend ssh_ws_cdn_http_be",
+        "    mode http",
+        "    timeout server 1h",
+        "    timeout tunnel 1h",
+        "    server ssh_ws_http 127.0.0.1:8888",
+        "",
+    ])
+    for i, (_, prt) in enumerate(ws_routes):
+        gw.extend([
+            f"backend sb_cdn_ws_{i}_be",
+            "    mode http",
+            "    timeout server 1h",
+            "    timeout tunnel 1h",
+            f"    server sb_ws_{i} 127.0.0.1:{prt} ssl verify none",
+            "",
+        ])
+    for i, (_, prt) in enumerate(h2_routes):
+        gw.extend([
+            f"backend sb_cdn_h2_{i}_be",
+            "    mode http",
+            "    timeout server 1h",
+            "    timeout tunnel 1h",
+            f"    server sb_h2_{i} 127.0.0.1:{prt} ssl verify none alpn h2,http/1.1 proto h2",
+            "",
+        ])
+    for i, (_, prt) in enumerate(grpc_routes):
+        gw.extend([
+            f"backend sb_cdn_grpc_{i}_be",
+            "    mode http",
+            "    timeout server 1h",
+            "    timeout tunnel 1h",
+            f"    server sb_grpc_{i} 127.0.0.1:{prt} ssl verify none alpn h2 proto h2",
+            "",
+        ])
+    gw.extend([
+        "backend mhpanel_panel_http_be",
+        "    mode http",
+        "    http-reuse safe",
+        "    timeout server 120s",
+        f"    server mhpanel_app 127.0.0.1:{panel_https_port} ssl verify none",
+        "",
+    ])
+    return "\n".join(gw)
 
 def apply_multiport_iptables(config):
     try:
@@ -25087,38 +25675,83 @@ def api_multiplexer_service():
 # =========================================================================
 
 def probe_endpoint_latency(name, target, probe_type="auto", ports=None, timeout=1.2):
+    """
+    Pure-Python non-forking socket latency prober (zero subprocess fork storms across 118 radar targets).
+    Measures TCP SYN-ACK RTT first; falls back to unprivileged Linux ICMP socket or ping only if needed.
+    """
+    import struct
     if ports is None:
         ports = [443, 80, 53]
     lat = None
     loss = 100
-    try:
-        r = subprocess.run(["ping", "-c", "1", "-W", "1", target], capture_output=True, text=True)
-        if r.returncode == 0:
-            for l in r.stdout.splitlines():
-                if "time=" in l:
-                    lat = float(l.split("time=")[1].split()[0])
-                    loss = 0
-                    break
-                elif "avg" in l:
-                    lat = float(l.split("/")[4])
-                    loss = 0
-                    break
-    except Exception:
-        pass
 
-    if lat is None:
+    # 1. Resolve target IP once in Python without forking /bin/ping
+    target_ip = None
+    try:
+        target_ip = socket.gethostbyname(target)
+    except Exception:
+        target_ip = None
+
+    if target_ip:
+        # 2. Fast pure-Python TCP handshake RTT check (zero fork/exec overhead)
         for p in ports:
-            t0 = time.time()
+            t0 = time.perf_counter()
+            s = None
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 s.settimeout(timeout)
-                s.connect((target, p))
-                s.close()
-                lat = round((time.time() - t0) * 1000, 1)
+                s.connect((target_ip, int(p)))
+                lat = round((time.perf_counter() - t0) * 1000.0, 1)
+                loss = 0
+                break
+            except ConnectionRefusedError:
+                # Host is reachable and responded immediately with TCP RST
+                lat = round((time.perf_counter() - t0) * 1000.0, 1)
                 loss = 0
                 break
             except Exception:
                 pass
+            finally:
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+
+        # 3. Fallback: Linux unprivileged / raw ICMP echo socket in pure Python (still zero fork!)
+        if lat is None:
+            for sock_type in (socket.SOCK_DGRAM, socket.SOCK_RAW):
+                ic = None
+                try:
+                    ic = socket.socket(socket.AF_INET, sock_type, socket.IPPROTO_ICMP)
+                    ic.settimeout(0.9)
+                    pkt_id = os.getpid() & 0xFFFF
+                    header = struct.pack("!BBHHH", 8, 0, 0, pkt_id, 1)
+                    payload = b"MHPANEL!"
+                    # Compute RFC 1071 checksum
+                    data = header + payload
+                    csum = 0
+                    for idx_b in range(0, len(data), 2):
+                        w = (data[idx_b] << 8) + (data[idx_b + 1] if idx_b + 1 < len(data) else 0)
+                        csum += w
+                    csum = (csum >> 16) + (csum & 0xFFFF)
+                    csum += (csum >> 16)
+                    csum = (~csum) & 0xFFFF
+                    pkt = struct.pack("!BBHHH", 8, 0, csum, pkt_id, 1) + payload
+                    t0 = time.perf_counter()
+                    ic.sendto(pkt, (target_ip, 0))
+                    ic.recvfrom(128)
+                    lat = round((time.perf_counter() - t0) * 1000.0, 1)
+                    loss = 0
+                    break
+                except Exception:
+                    pass
+                finally:
+                    if ic is not None:
+                        try:
+                            ic.close()
+                        except Exception:
+                            pass
 
     if lat is None or loss > 50:
         status = "blocked"
@@ -25730,9 +26363,10 @@ def save_radar_services_history():
         pass
 
 def get_radar_ping_settings():
+    default_auto = (os.cpu_count() or 1) > 1
     default_settings = {
         "interval_minutes": 60,
-        "auto_ping_enabled": True,
+        "auto_ping_enabled": default_auto,
         "last_ping_time": None
     }
     if os.path.exists(RADAR_PING_SETTINGS_FILE):
@@ -25962,7 +26596,8 @@ def probe_gaming_and_external_services(lang="fa", force_refresh=False):
     history_data = load_radar_services_history()
     probed_results = {}
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=36) as executor:
+    radar_workers = min(14, max(6, (os.cpu_count() or 1) * 6))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=radar_workers) as executor:
         futures = {executor.submit(probe_endpoint_latency, t["name"], t["target"], ports=t.get("ports", [443, 80])): t for t in all_targets}
         for f in concurrent.futures.as_completed(futures):
             t = futures[f]
@@ -31651,9 +32286,22 @@ def generate_singbox_share_link(inbound, host_ip, target_user=None, override_por
             if alpn_str: link += f"&alpn={alpn_str}"
             if spx: link += f"&spx={spx}&spiderX={spx}"
         elif tls_enabled:
+            alpn_raw = tls_obj.get("alpn")
+            if alpn_raw and isinstance(alpn_raw, list):
+                alpn_str = ",".join(alpn_raw)
+            else:
+                alpn_str = "h2" if tp in ("grpc", "http") else ("http/1.1" if tp in ("ws", "httpupgrade") else "h2,http/1.1")
+            link += f"&fp=chrome&alpn={alpn_str}"
+        elif tls_enabled:
             is_self_signed = "panel.crt" in tls_obj.get("certificate_path", "")
             if is_self_signed:
                 link += "&allowInsecure=1"
+            alpn_raw = tls_obj.get("alpn")
+            if alpn_raw and isinstance(alpn_raw, list):
+                alpn_str = ",".join(alpn_raw)
+            else:
+                alpn_str = "h2" if tp in ("grpc", "http") else ("http/1.1" if tp in ("ws", "httpupgrade") else "h2,http/1.1")
+            link += f"&fp=chrome&alpn={alpn_str}"
 
         if anti_dpi_opts and isinstance(anti_dpi_opts, dict):
             try:
@@ -31702,6 +32350,13 @@ def generate_singbox_share_link(inbound, host_ip, target_user=None, override_por
             "tls": "tls" if tls_enabled else ""
         }
         if tls_enabled:
+            alpn_raw = tls_obj.get("alpn")
+            if alpn_raw and isinstance(alpn_raw, list):
+                alpn_str = ",".join(alpn_raw)
+            else:
+                alpn_str = "h2" if tp in ("grpc", "http") else ("http/1.1" if tp in ("ws", "httpupgrade") else "h2,http/1.1")
+            vmess_dict["fp"] = "chrome"
+            vmess_dict["alpn"] = alpn_str
             is_self_signed = "panel.crt" in tls_obj.get("certificate_path", "")
             if is_self_signed:
                 vmess_dict["allowInsecure"] = "1"
@@ -31748,6 +32403,13 @@ def generate_singbox_share_link(inbound, host_ip, target_user=None, override_por
             link += f"&fp={fp}"
             if alpn_str: link += f"&alpn={alpn_str}"
             if spx: link += f"&spx={spx}&spiderX={spx}"
+        elif tls_enabled:
+            alpn_raw = tls_obj.get("alpn")
+            if alpn_raw and isinstance(alpn_raw, list):
+                alpn_str = ",".join(alpn_raw)
+            else:
+                alpn_str = "h2" if tp in ("grpc", "http") else ("http/1.1" if tp in ("ws", "httpupgrade") else "h2,http/1.1")
+            link += f"&fp=chrome&alpn={alpn_str}"
 
         if anti_dpi_opts and isinstance(anti_dpi_opts, dict):
             try:
@@ -32826,19 +33488,34 @@ def build_inbound_from_request(req, existing_inbound=None):
 
     return inbound, ""
 
+_singbox_ver_cache = {"sig": None, "ver": "sing-box 1.14.4"}
+
+
 @app.route("/api/singbox/status", methods=["GET"])
 def api_singbox_status():
     if not check_login():
         return jsonify({"error": "Unauthorized"}), 401
     try:
-        ensure_singbox_service()
-        ensure_singbox_default_config()
+        if not os.path.exists(f"/etc/systemd/system/{SINGBOX_SERVICE_NAME}") and not os.path.exists(f"/etc/systemd/system/{SINGBOX_SERVICE_NAME}.service"):
+            ensure_singbox_service()
+        if not os.path.exists(SINGBOX_CONFIG_FILE):
+            ensure_singbox_default_config()
 
-        r = subprocess.run(["systemctl", "is-active", SINGBOX_SERVICE_NAME], capture_output=True, text=True)
-        is_active = (r.stdout.strip() == "active")
+        is_active = get_service_is_active(SINGBOX_SERVICE_NAME)
 
-        ver_r = subprocess.run(["/usr/local/bin/sing-box", "version"], capture_output=True, text=True)
-        ver = (ver_r.stdout.split("\n")[0] if ver_r.stdout else "sing-box 1.14.4").strip()
+        sb_bin = "/usr/local/bin/sing-box"
+        ver = _singbox_ver_cache["ver"]
+        if os.path.exists(sb_bin):
+            try:
+                st = os.stat(sb_bin)
+                sig = (st.st_mtime, st.st_size)
+                if _singbox_ver_cache["sig"] != sig:
+                    ver_r = subprocess.run([sb_bin, "version"], capture_output=True, text=True, timeout=2)
+                    ver = (ver_r.stdout.split("\n")[0] if ver_r.stdout else "sing-box 1.14.4").strip()
+                    _singbox_ver_cache["sig"] = sig
+                    _singbox_ver_cache["ver"] = ver
+            except Exception:
+                pass
 
         cfg = {}
         if os.path.exists(SINGBOX_CONFIG_FILE):
@@ -35162,6 +35839,7 @@ def api_singbox_user_links(username):
     sub_token = target.get("sub_token", "")
     sub_url = f"{base_url}/sub/{sub_token}" if sub_token else ""
     sub_b64_url = f"{base_url}/sub/{sub_token}/b64" if sub_token else ""
+    sub_txt_url = f"{base_url}/sub/{sub_token}/txt" if sub_token else ""
     sub_json_url = f"{base_url}/sub/{sub_token}/singbox.json" if sub_token else ""
 
     return jsonify({
@@ -35175,6 +35853,7 @@ def api_singbox_user_links(username):
         "sub_token": sub_token,
         "sub_url": sub_url,
         "sub_b64_url": sub_b64_url,
+        "sub_txt_url": sub_txt_url,
         "sub_json_url": sub_json_url,
         "sub_settings": sb_settings,
         "disguise": disguise_cfg,
@@ -39654,30 +40333,42 @@ def api_security_admins_delete():
     return jsonify({"success": ok, "message": msg}), (200 if ok else 400)
 
 
-if __name__ == "__main__":
+_mhpanel_bg_services_started = False
+_mhpanel_bg_services_lock = threading.Lock()
+
+
+def start_mhpanel_background_services(verbose=False):
+    global _mhpanel_bg_services_started
+    with _mhpanel_bg_services_lock:
+        if _mhpanel_bg_services_started:
+            return
+        _mhpanel_bg_services_started = True
+
     if os.path.exists(HELPER_SCRIPT):
-        os.chmod(HELPER_SCRIPT, 0o755)
-        
+        try:
+            os.chmod(HELPER_SCRIPT, 0o755)
+        except Exception:
+            pass
+
     user, pw = get_credentials()
     key = get_api_key()
-    print(f"=================================================")
-    print(f"Admin Username:  {user}")
-    print(f"Admin Password:  {pw}")
-    print(f"Public API Key:  {key}")
-    print(f"=================================================")
-    
+    if verbose:
+        print("=================================================")
+        print(f"Admin Username:  {user}")
+        print(f"Admin Password:  {pw}")
+        print(f"Public API Key:  {key}")
+        print("=================================================")
+
     # Start background traffic tracker thread
     threading.Thread(target=traffic_tracker, daemon=True).start()
-    
-    # Start protocol client trackers ONLY if the protocol is actually installed to avoid high CPU/RAM churn
+
+    # Start protocol client trackers ONLY if installed (each staggered internally to eliminate synchronized CPU spikes)
     if is_installed("wireguard"):
         threading.Thread(target=wg_client_tracker, daemon=True).start()
-    
-    ensure_vpn_forward_accounting_rules(force=True)
 
     if is_installed("openvpn"):
         threading.Thread(target=ovpn_client_tracker, daemon=True).start()
-    
+
     if is_installed("ssh"):
         threading.Thread(target=ssh_client_tracker, daemon=True).start()
 
@@ -39715,18 +40406,14 @@ if __name__ == "__main__":
     start_radar_scheduler_if_needed()
 
     redirect_server.start()
-    
-    ssl_context = None
-    try:
-        ensure_panel_certificate()
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(certfile=PANEL_CERT, keyfile=PANEL_KEY)
-        ssl_context = ctx
-    except Exception as e:
-        print(f"WARNING: HTTPS certificate is not usable, falling back to HTTP: {e}")
 
     def _run_startup_background_tasks():
-        time.sleep(0.5)
+        time.sleep(1.5)
+        try:
+            ensure_vpn_forward_accounting_rules(force=True)
+        except Exception:
+            pass
+
         try:
             restore_all_tunnels()
         except Exception as e:
@@ -39747,11 +40434,10 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"Error applying AmneziaWG multiport iptables on startup: {e}")
 
-        # One-time normalization migration of stored client configs
         try:
             domain = get_server_domain() or get_server_public_ip()
             wg_file = "/www/wwwroot/mhpanel/wg_users.json"
-            if os.path.exists(wg_file):
+            if os.path.exists(wg_file) and os.path.getsize(wg_file) > 5:
                 with open(wg_file, "r") as f:
                     wg_u = json.load(f)
                 wg_dirty = False
@@ -39766,7 +40452,7 @@ if __name__ == "__main__":
                         json.dump(wg_u, f, indent=2, ensure_ascii=False)
 
             awg_file = "/www/wwwroot/mhpanel/awg_users.json"
-            if os.path.exists(awg_file):
+            if os.path.exists(awg_file) and os.path.getsize(awg_file) > 5:
                 with open(awg_file, "r") as f:
                     awg_u = json.load(f)
                 awg_dirty = False
@@ -39799,12 +40485,21 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"Error syncing singbox HAProxy and iptables on startup: {e}")
 
+        # Warm up dashboard metrics cache asynchronously after boot so first browser load is <2ms
+        try:
+            _compute_protocol_bandwidth_stats()
+            _compute_protocols_status()
+            _compute_security_alerts_data()
+        except Exception:
+            pass
+
         try:
             if sec_mgr:
                 sec_mgr.restore_all_security_rules()
                 def _abuse_monitor_loop():
+                    time.sleep(17)
                     while True:
-                        time.sleep(25)
+                        time.sleep(47)
                         try:
                             if sec_mgr.get_security_settings().get("abuse_shield_enabled"):
                                 sec_mgr.scan_and_enforce_abuse()
@@ -39816,5 +40511,24 @@ if __name__ == "__main__":
 
     threading.Thread(target=_run_startup_background_tasks, daemon=True).start()
 
+
+# Automatically start background workers when launched under Gunicorn production server (MHPANEL_SERVER_WORKER=1),
+# while keeping one-off CLI imports (`python -c "from app import ..."`) side-effect free.
+if os.environ.get("MHPANEL_SERVER_WORKER") == "1":
+    start_mhpanel_background_services(verbose=False)
+
+
+if __name__ == "__main__":
+    start_mhpanel_background_services(verbose=True)
+
+    ssl_context = None
+    try:
+        ensure_panel_certificate()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=PANEL_CERT, keyfile=PANEL_KEY)
+        ssl_context = ctx
+    except Exception as e:
+        print(f"WARNING: HTTPS certificate is not usable, falling back to HTTP: {e}")
+
     port = get_panel_port()
-    app.run(host="0.0.0.0", port=port, ssl_context=ssl_context, debug=False)
+    app.run(host="0.0.0.0", port=port, ssl_context=ssl_context, debug=False, threaded=True)

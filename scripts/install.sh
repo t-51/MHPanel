@@ -303,7 +303,7 @@ PANEL_DIR="/www/wwwroot/mhpanel"
 HELPER="${PANEL_DIR}/scripts/protocol_helper.sh"
 SSL_DIR="/etc/vpnpanel/ssl"
 CONFIG_DIR="/etc/vpnpanel"
-VERSION="1.8.4"
+VERSION="1.8.5"
 
 # Root Permission Check
 if [ "$(id -u)" -ne 0 ]; then
@@ -819,7 +819,7 @@ EOF
         firewall_pkg="iptables"
     fi
 
-    local base_pkgs=(python3 python3-pip python3-venv curl wget git openssl certbot iptables "$firewall_pkg" cron net-tools sudo jq socat unzip kmod procps haproxy)
+    local base_pkgs=(python3 python3-pip python3-venv curl wget git openssl certbot iptables "$firewall_pkg" fail2ban cron net-tools sudo jq socat unzip kmod procps haproxy)
     local pkgs_needed=()
     for raw_p in "${base_pkgs[@]}"; do
         local mapped
@@ -849,6 +849,147 @@ EOF
     # Fix Ubuntu PAM radius auth sample issue (failed bind to vrf-blue)
     if [ -f /etc/pam_radius_auth.conf ]; then
         sed -i -E 's/\s+vrf=[^\s]+//g' /etc/pam_radius_auth.conf 2>/dev/null || true
+    fi
+
+    apply_runtime_optimizations --no-restart
+}
+
+apply_runtime_optimizations() {
+    local no_restart="${1:-}"
+
+    # 1. Prevent Ubuntu release-upgrader / motd-news periodic Python CPU spikes on low-core VPS
+    if [ -f /etc/update-manager/release-upgrades ]; then
+        sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades 2>/dev/null || true
+    fi
+    systemctl disable --now motd-news.timer 2>/dev/null || true
+
+    # 2. Tune StrongSwan charon (disable forecast raw-socket NIC sniffer & enable IKE DoS protection)
+    if [ -d /etc/strongswan.d ] || [ -f /etc/ipsec.conf ]; then
+        mkdir -p /etc/strongswan.d
+        cat > /etc/strongswan.d/zz-mhpanel-tuning.conf <<'EOF'
+charon {
+    threads = 6
+    dos_protection = yes
+    cookie_threshold = 10
+    block_threshold = 5
+    init_limit_half_open = 30
+    retransmit_tries = 3
+    plugins {
+        forecast {
+            load = no
+        }
+        farp {
+            load = no
+        }
+        dhcp {
+            load = no
+        }
+        ldap {
+            load = no
+        }
+        pkcs11 {
+            load = no
+        }
+        tpm {
+            load = no
+        }
+        test-vectors {
+            load = no
+        }
+    }
+}
+EOF
+        if [ -f /etc/ipsec.conf ]; then
+            sed -i 's/charondebug="ike 2, knl 1, cfg 1, enc 1"/charondebug="ike 0, knl 0, cfg 0, enc 0, net 0"/g' /etc/ipsec.conf 2>/dev/null || true
+        fi
+        if [ "$no_restart" != "--no-restart" ]; then
+            for s_unit in strongswan-starter strongswan strongswan-swanctl; do
+                if systemctl is-active --quiet "$s_unit" 2>/dev/null; then
+                    systemctl restart "$s_unit" 2>/dev/null || true
+                    break
+                fi
+            done
+        fi
+    fi
+
+    # 3. Configure SSHD anti-bruteforce throttling & Fail2Ban (systemd backend on Ubuntu 24.04+)
+    if [ -d /etc/ssh/sshd_config.d ]; then
+        cat > /etc/ssh/sshd_config.d/99-mhpanel-hardening.conf <<'EOF'
+UseDNS no
+LoginGraceTime 25
+MaxAuthTries 4
+MaxStartups 10:30:60
+EOF
+        if command -v sshd >/dev/null 2>&1 && sshd -t 2>/dev/null; then
+            systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+        else
+            rm -f /etc/ssh/sshd_config.d/99-mhpanel-hardening.conf
+        fi
+    fi
+
+    if ! command -v fail2ban-server >/dev/null 2>&1; then
+        run_apt install --no-install-recommends fail2ban >/dev/null 2>&1 || true
+    fi
+    if command -v fail2ban-server >/dev/null 2>&1; then
+        mkdir -p /etc/fail2ban/jail.d
+        local ssh_port="22"
+        if [ -f /etc/ssh/sshd_config ]; then
+            local det_p
+            det_p=$(grep -iE '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config | awk '{print $2}' | head -n 1)
+            [ -n "$det_p" ] && ssh_port="$det_p"
+        fi
+        local f2b_backend="auto"
+        if [ ! -f /var/log/auth.log ] && [ ! -f /var/log/secure ]; then
+            f2b_backend="systemd"
+        fi
+        cat > /etc/fail2ban/jail.d/mhpanel-sshd.local <<EOF
+[sshd]
+enabled = true
+port = ${ssh_port}
+backend = ${f2b_backend}
+maxretry = 5
+findtime = 10m
+bantime = 2h
+EOF
+        systemctl enable --now fail2ban >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1 || true
+    fi
+
+    # 4. Upgrade MHPanel systemd unit to Gunicorn gthread + glibc MALLOC_ARENA_MAX=2
+    if [ -x "${PANEL_DIR}/venv/bin/pip" ] && [ ! -x "${PANEL_DIR}/venv/bin/gunicorn" ]; then
+        "${PANEL_DIR}/venv/bin/pip" install --no-cache-dir "gunicorn>=21.2.0" --quiet 2>/dev/null || true
+    fi
+    if [ -f /etc/systemd/system/mhpanel.service ] || [ -f "${PANEL_DIR}/app.py" ]; then
+        local exec_cmd="${PANEL_DIR}/venv/bin/python app.py"
+        if [ -x "${PANEL_DIR}/venv/bin/gunicorn" ] && [ -f "${PANEL_DIR}/gunicorn_conf.py" ]; then
+            exec_cmd="${PANEL_DIR}/venv/bin/gunicorn -c ${PANEL_DIR}/gunicorn_conf.py app:app"
+        fi
+        cat > /etc/systemd/system/mhpanel.service <<EOF
+[Unit]
+Description=MH Panel Web Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=${PANEL_DIR}
+ExecStart=${exec_cmd}
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+LimitNPROC=512000
+Environment=PATH=${PANEL_DIR}/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONOPTIMIZE=1
+Environment=MALLOC_ARENA_MAX=2
+Environment=MHPANEL_SERVER_WORKER=1
+Environment=LANG=en_US.UTF-8
+Environment=LC_ALL=en_US.UTF-8
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        ln -sf /etc/systemd/system/mhpanel.service /etc/systemd/system/vpnpanel.service
+        systemctl daemon-reload 2>/dev/null || true
     fi
 }
 
@@ -1099,37 +1240,7 @@ install_panel_web_ui() {
         ) || true
     fi
 
-    if command -v go >/dev/null 2>&1 && [ -f "${PANEL_DIR}/bin/snispoof-client.go" ]; then
-        local srv_pub_chk
-        srv_pub_chk=$(get_public_ipv4)
-        if ! grep -q "\"${srv_pub_chk}\"" "${PANEL_DIR}/bin/.server_stamp" 2>/dev/null; then
-            echo "    Updating customized SNI Spoofing clients for ${srv_pub_chk}..."
-            (
-                cd "${PANEL_DIR}/bin" || exit 0
-                srv_dom="$(cat ${PANEL_DIR}/configs/domain.txt 2>/dev/null || echo ${srv_pub_chk})"
-                relay_ports="443,8443,20443,40443"
-                if [ -f "/etc/vpnpanel/snispoof.json" ]; then
-                    rp=$(grep -oE '"relay_ports":\s*\[[^]]*\]' /etc/vpnpanel/snispoof.json 2>/dev/null | tr -d ' "[]' | cut -d: -f2)
-                    [ -n "$rp" ] && relay_ports="$rp"
-                fi
-                GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w -X 'main.builtServerIP=${srv_pub_chk}' -X 'main.builtServerDomain=${srv_dom}' -X 'main.builtServerPort=15443' -X 'main.builtRelayPorts=${relay_ports}' -X 'main.builtFakeSNI=auth.vercel.com'" -o snispoof-client.exe snispoof-client.go 2>/dev/null || true
-                if [ -f snispoof-client.exe ]; then
-                    for st in fragment checksum lowttl patterniha rotation wrongseq; do
-                        cp -f snispoof-client.exe "snispoof-${st}.exe" 2>/dev/null || true
-                    done
-                fi
-                GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w -X 'main.builtServerIP=${srv_pub_chk}' -X 'main.builtServerDomain=${srv_dom}' -X 'main.builtServerPort=15443' -X 'main.builtRelayPorts=${relay_ports}' -X 'main.builtFakeSNI=auth.vercel.com'" -o snispoof-client-linux-amd64 snispoof-client.go 2>/dev/null || true
-                if [ -f snispoof-client-linux-amd64 ]; then
-                    cp -f snispoof-client-linux-amd64 snispoof-client 2>/dev/null || true
-                    for st in fragment checksum lowttl patterniha rotation wrongseq; do
-                        cp -f snispoof-client-linux-amd64 "snispoof-${st}" 2>/dev/null || true
-                    done
-                fi
-                chmod +x snispoof* 2>/dev/null || true
-                echo "{\"server_ip\":\"${srv_pub_chk}\",\"server_domain\":\"${srv_dom}\",\"server_port\":15443,\"relay_ports\":[${relay_ports}],\"fake_sni\":\"auth.vercel.com\"}" > .server_stamp 2>/dev/null || true
-            ) || true
-        fi
-    fi
+    # SNI Spoofing client binaries are pre-built and hosted on GitHub (t-51/ME-Spoofing)
 
     # Ensure python3-venv and python3-pip are installed across distros
     if ! python3 -m venv --help >/dev/null 2>&1 || ! python3 -m pip --version >/dev/null 2>&1; then
@@ -1274,6 +1385,11 @@ EOF
         chmod 644 "${SSL_DIR}/panel.crt"
     fi
 
+    local panel_exec="${PANEL_DIR}/venv/bin/python app.py"
+    if [ -x "${PANEL_DIR}/venv/bin/gunicorn" ] && [ -f "${PANEL_DIR}/gunicorn_conf.py" ]; then
+        panel_exec="${PANEL_DIR}/venv/bin/gunicorn -c ${PANEL_DIR}/gunicorn_conf.py app:app"
+    fi
+
     cat > /etc/systemd/system/mhpanel.service <<EOF
 [Unit]
 Description=MH Panel Web Service
@@ -1283,13 +1399,16 @@ After=network.target
 Type=simple
 User=root
 WorkingDirectory=${PANEL_DIR}
-ExecStart=${PANEL_DIR}/venv/bin/python app.py
+ExecStart=${panel_exec}
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576
 LimitNPROC=512000
 Environment=PATH=${PANEL_DIR}/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONOPTIMIZE=1
+Environment=MALLOC_ARENA_MAX=2
+Environment=MHPANEL_SERVER_WORKER=1
 Environment=LANG=en_US.UTF-8
 Environment=LC_ALL=en_US.UTF-8
 
@@ -3652,6 +3771,12 @@ update_panel_repo() {
         echo -e "${YELLOW}    Git pull encountered a network issue. Falling back to direct GitHub raw sync...${NC}"
         curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/install.sh" -o "${PANEL_DIR}/install.sh" 2>/dev/null || true
         curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/app.py" -o "${PANEL_DIR}/app.py" 2>/dev/null || true
+        curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/gunicorn_conf.py" -o "${PANEL_DIR}/gunicorn_conf.py" 2>/dev/null || true
+        curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/security_manager.py" -o "${PANEL_DIR}/security_manager.py" 2>/dev/null || true
+        curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/tunnel_tamper_shield.py" -o "${PANEL_DIR}/tunnel_tamper_shield.py" 2>/dev/null || true
+        curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/anti_dpi_inspector.py" -o "${PANEL_DIR}/anti_dpi_inspector.py" 2>/dev/null || true
+        curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/anti_dpi_presets.py" -o "${PANEL_DIR}/anti_dpi_presets.py" 2>/dev/null || true
+        curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/radar_targets.py" -o "${PANEL_DIR}/radar_targets.py" 2>/dev/null || true
         curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/cloudflare_manager.py" -o "${PANEL_DIR}/cloudflare_manager.py" 2>/dev/null || true
         curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/gas_cf_templates.py" -o "${PANEL_DIR}/gas_cf_templates.py" 2>/dev/null || true
         curl -fsSL "https://raw.githubusercontent.com/t-51/MHPanel/main/protocol_accounting.py" -o "${PANEL_DIR}/protocol_accounting.py" 2>/dev/null || true
@@ -3743,10 +3868,11 @@ update_panel_repo() {
         cp "${PANEL_DIR}/install.sh" /root/install.sh 2>/dev/null || true
     fi
 
-    echo -e "${YELLOW}>>> [3/4] Updating Python dependencies...${NC}"
+    echo -e "${YELLOW}>>> [3/4] Updating Python dependencies & runtime optimizations...${NC}"
     if [ -x "${PANEL_DIR}/venv/bin/pip" ] && [ -f "${PANEL_DIR}/requirements.txt" ]; then
         "${PANEL_DIR}/venv/bin/pip" install -r "${PANEL_DIR}/requirements.txt" --quiet 2>/dev/null || true
     fi
+    apply_runtime_optimizations
 
     echo -e "${YELLOW}>>> [4/4] Reloading systemd and restarting MH Panel Web UI & Services...${NC}"
     systemctl daemon-reload
@@ -4044,6 +4170,8 @@ elif [ "$1" = "stop" ] || [ "$1" = "--stop" ]; then
     echo -e "${YELLOW}MH Panel service stopped.${NC}"
 elif [ "$1" = "update" ] || [ "$1" = "--update" ]; then
     update_panel_repo
+elif [ "$1" = "--apply-runtime-optimizations" ]; then
+    apply_runtime_optimizations
 else
     if [ ! -f "${PANEL_DIR}/app.py" ] && [ ! -f "/etc/systemd/system/mhpanel.service" ]; then
         show_banner
